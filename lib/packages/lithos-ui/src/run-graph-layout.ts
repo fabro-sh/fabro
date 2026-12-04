@@ -461,10 +461,13 @@ export function useGraphLayout({
 
 				// Every fold return takes its own track, and the pack of them is
 				// centred in the corridor between the bands they join, so three
-				// parallel returns read as one drafted cable run in the gap.
-				const foldCount = model.edges.filter(
-					(e) => bandOf(e.from) !== bandOf(e.to),
-				).length;
+				// parallel returns read as one drafted cable run in the gap. Only a
+				// forward edge into a later band folds: the carriage return runs out
+				// from a forward port and in to one. A retry back into an earlier band
+				// keeps ELK's route, which leaves and enters on the loop ports.
+				const folds = (e: RunGraphEdge) =>
+					e.kind !== "loop" && bandOf(e.to) > bandOf(e.from);
+				const foldCount = model.edges.filter(folds).length;
 				let foldTrack = 0;
 				const foldRoute = ({
 					start,
@@ -538,19 +541,17 @@ export function useGraphLayout({
 					const ends = wiring[index];
 					const section = edge.sections?.[0];
 					if (!spec || !ends || !section) return [];
-					const fromBand = bandOf(spec.from);
-					const toBand = bandOf(spec.to);
 					const straight = spec.kind === "loop" ? straightLoop(spec) : null;
 					let points: GraphPoint[];
 					if (straight) {
 						points = straight;
-					} else if (fromBand !== toBand) {
+					} else if (folds(spec)) {
 						// ELK routes a fold around the outside of the whole drawing; redraw
 						// it as the carriage return through the corridor between the bands.
 						points = foldRoute({
 							start: attach(spec.from, ends.source, undefined),
 							end: attach(spec.to, ends.target, undefined),
-							toBand,
+							toBand: bandOf(spec.to),
 						});
 					} else {
 						points = [
