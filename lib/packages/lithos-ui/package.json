@@ -1,0 +1,270 @@
+{
+  "name": "@lithos/ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lithos React components and design tokens used by Fabro's web UI",
+  "files": [
+    "dist",
+    "styles",
+    "README.md"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "bun run build",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "exports": {
+    "./base.css": "./styles/base.css",
+    "./diff-viewer.css": "./styles/diff-viewer.css",
+    "./fonts.css": "./styles/fonts.css",
+    "./tailwind.css": "./styles/tailwind.css",
+    "./theme.css": "./styles/theme.css",
+    "./tokens.css": "./styles/tokens.css",
+    "./utilities.css": "./styles/utilities.css",
+    "./accent-tile": {
+      "types": "./dist/accent-tile.d.ts",
+      "import": "./dist/accent-tile.js"
+    },
+    "./action": {
+      "types": "./dist/action.d.ts",
+      "import": "./dist/action.js"
+    },
+    "./app-shell": {
+      "types": "./dist/app-shell.d.ts",
+      "import": "./dist/app-shell.js"
+    },
+    "./avatar": {
+      "types": "./dist/avatar.d.ts",
+      "import": "./dist/avatar.js"
+    },
+    "./button": {
+      "types": "./dist/button.d.ts",
+      "import": "./dist/button.js"
+    },
+    "./changes-view": {
+      "types": "./dist/changes-view.d.ts",
+      "import": "./dist/changes-view.js"
+    },
+    "./check-toggle": {
+      "types": "./dist/check-toggle.d.ts",
+      "import": "./dist/check-toggle.js"
+    },
+    "./clipboard": {
+      "types": "./dist/clipboard.d.ts",
+      "import": "./dist/clipboard.js"
+    },
+    "./command": {
+      "types": "./dist/command.d.ts",
+      "import": "./dist/command.js"
+    },
+    "./dialog": {
+      "types": "./dist/dialog.d.ts",
+      "import": "./dist/dialog.js"
+    },
+    "./diff-viewer": {
+      "types": "./dist/diff-viewer.d.ts",
+      "import": "./dist/diff-viewer.js"
+    },
+    "./disclosure": {
+      "types": "./dist/disclosure.d.ts",
+      "import": "./dist/disclosure.js"
+    },
+    "./document-title": {
+      "types": "./dist/document-title.d.ts",
+      "import": "./dist/document-title.js"
+    },
+    "./dropdown-menu": {
+      "types": "./dist/dropdown-menu.d.ts",
+      "import": "./dist/dropdown-menu.js"
+    },
+    "./empty-page": {
+      "types": "./dist/empty-page.d.ts",
+      "import": "./dist/empty-page.js"
+    },
+    "./fact-list": {
+      "types": "./dist/fact-list.d.ts",
+      "import": "./dist/fact-list.js"
+    },
+    "./filter-menu": {
+      "types": "./dist/filter-menu.d.ts",
+      "import": "./dist/filter-menu.js"
+    },
+    "./format": {
+      "types": "./dist/format.d.ts",
+      "import": "./dist/format.js"
+    },
+    "./hash-route": {
+      "types": "./dist/hash-route.d.ts",
+      "import": "./dist/hash-route.js"
+    },
+    "./history-strip": {
+      "types": "./dist/history-strip.d.ts",
+      "import": "./dist/history-strip.js"
+    },
+    "./housing": {
+      "types": "./dist/housing.d.ts",
+      "import": "./dist/housing.js"
+    },
+    "./input": {
+      "types": "./dist/input.d.ts",
+      "import": "./dist/input.js"
+    },
+    "./input-group": {
+      "types": "./dist/input-group.d.ts",
+      "import": "./dist/input-group.js"
+    },
+    "./item-list": {
+      "types": "./dist/item-list.d.ts",
+      "import": "./dist/item-list.js"
+    },
+    "./letterhead": {
+      "types": "./dist/letterhead.d.ts",
+      "import": "./dist/letterhead.js"
+    },
+    "./notifications-menu": {
+      "types": "./dist/notifications-menu.d.ts",
+      "import": "./dist/notifications-menu.js"
+    },
+    "./page-title": {
+      "types": "./dist/page-title.d.ts",
+      "import": "./dist/page-title.js"
+    },
+    "./patterns": {
+      "types": "./dist/patterns.d.ts",
+      "import": "./dist/patterns.js"
+    },
+    "./person-avatar": {
+      "types": "./dist/person-avatar.d.ts",
+      "import": "./dist/person-avatar.js"
+    },
+    "./pr-chip": {
+      "types": "./dist/pr-chip.d.ts",
+      "import": "./dist/pr-chip.js"
+    },
+    "./product-marks": {
+      "types": "./dist/product-marks.d.ts",
+      "import": "./dist/product-marks.js"
+    },
+    "./progress": {
+      "types": "./dist/progress.d.ts",
+      "import": "./dist/progress.js"
+    },
+    "./run-graph": {
+      "types": "./dist/run-graph.d.ts",
+      "import": "./dist/run-graph.js"
+    },
+    "./run-list": {
+      "types": "./dist/run-list.d.ts",
+      "import": "./dist/run-list.js"
+    },
+    "./run-meta": {
+      "types": "./dist/run-meta.d.ts",
+      "import": "./dist/run-meta.js"
+    },
+    "./run-model": {
+      "types": "./dist/run-model.d.ts",
+      "import": "./dist/run-model.js"
+    },
+    "./search-field": {
+      "types": "./dist/search-field.d.ts",
+      "import": "./dist/search-field.js"
+    },
+    "./sidebar": {
+      "types": "./dist/sidebar.d.ts",
+      "import": "./dist/sidebar.js"
+    },
+    "./sidebar-runs": {
+      "types": "./dist/sidebar-runs.d.ts",
+      "import": "./dist/sidebar-runs.js"
+    },
+    "./sortable-column-header": {
+      "types": "./dist/sortable-column-header.d.ts",
+      "import": "./dist/sortable-column-header.js"
+    },
+    "./styles": {
+      "types": "./dist/styles.d.ts",
+      "import": "./dist/styles.js"
+    },
+    "./tab-band": {
+      "types": "./dist/tab-band.d.ts",
+      "import": "./dist/tab-band.js"
+    },
+    "./text-link": {
+      "types": "./dist/text-link.d.ts",
+      "import": "./dist/text-link.js"
+    },
+    "./textarea": {
+      "types": "./dist/textarea.d.ts",
+      "import": "./dist/textarea.js"
+    },
+    "./tooltip": {
+      "types": "./dist/tooltip.d.ts",
+      "import": "./dist/tooltip.js"
+    },
+    "./use-draft": {
+      "types": "./dist/use-draft.d.ts",
+      "import": "./dist/use-draft.js"
+    },
+    "./use-mount-effect": {
+      "types": "./dist/use-mount-effect.d.ts",
+      "import": "./dist/use-mount-effect.js"
+    },
+    "./utils": {
+      "types": "./dist/utils.d.ts",
+      "import": "./dist/utils.js"
+    },
+    "./workflow-meta": {
+      "types": "./dist/workflow-meta.d.ts",
+      "import": "./dist/workflow-meta.js"
+    },
+    "./workflow-model": {
+      "types": "./dist/workflow-model.d.ts",
+      "import": "./dist/workflow-model.js"
+    }
+  },
+  "peerDependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.0",
+    "@pierre/diffs": "^1.3.6",
+    "@pierre/trees": "1.0.0-beta.6"
+  },
+  "peerDependenciesMeta": {
+    "@pierre/diffs": {
+      "optional": true
+    },
+    "@pierre/trees": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@fontsource-variable/instrument-sans": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@fontsource-variable/source-serif-4": "5.3.1",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "cmdk": "1.1.1",
+    "elkjs": "0.12.0",
+    "lucide-react": "1.38.0",
+    "neverthrow": "8.2.0",
+    "radix-ui": "1.6.7",
+    "shadcn": "4.19.1",
+    "tailwind-merge": "3.6.0",
+    "tw-animate-css": "1.4.0"
+  },
+  "devDependencies": {
+    "@pierre/diffs": "1.3.6",
+    "@pierre/trees": "1.0.0-beta.6",
+    "@types/bun": "1.3.13",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "typescript": "6.0.3",
+    "zod": "4.5.4"
+  }
+}

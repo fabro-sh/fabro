@@ -1,0 +1,58 @@
+/* Larger chamfer for housing shapes (cards/panels), echoing the chiseled icon geometry */
+@utility clip-chamfer-lg {
+  clip-path: polygon(
+    0.75rem 0,
+    calc(100% - 0.75rem) 0,
+    100% 0.75rem,
+    100% calc(100% - 0.75rem),
+    calc(100% - 0.75rem) 100%,
+    0.75rem 100%,
+    0 calc(100% - 0.75rem),
+    0 0.75rem
+  );
+}
+
+/* Chamfered corners for the START control (the punch button's diagonal cut) */
+@utility clip-chamfer {
+  clip-path: polygon(
+    0.375rem 0,
+    calc(100% - 0.375rem) 0,
+    100% 0.375rem,
+    100% calc(100% - 0.375rem),
+    calc(100% - 0.375rem) 100%,
+    0.375rem 100%,
+    0 calc(100% - 0.375rem),
+    0 0.375rem
+  );
+}
+
+/* The graph's running node breathes — a slow border pulse between the brand key
+   and its subtle shade, licensed like the state slip's live dot because it
+   reports a live process. Never faster than the slip's own 2s cadence. */
+@keyframes graph-live-breathe {
+	0%,
+	100% {
+		background-color: var(--brand);
+	}
+	50% {
+		background-color: var(--brand-subtle);
+	}
+}
+@utility animate-graph-live {
+	animation: graph-live-breathe 2s ease-in-out infinite;
+}
+
+/* The running node's 48px face swells with the border — the 1px hairline alone
+   is imperceptible at fit zoom, so the whole face carries the pulse. */
+@keyframes graph-live-breathe-face {
+	0%,
+	100% {
+		background-color: color-mix(in srgb, var(--brand-subtle) 45%, #ffffff);
+	}
+	50% {
+		background-color: color-mix(in srgb, var(--brand-subtle) 12%, #ffffff);
+	}
+}
+@utility animate-graph-live-face {
+	animation: graph-live-breathe-face 2s ease-in-out infinite;
+}
