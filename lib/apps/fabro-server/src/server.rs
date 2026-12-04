@@ -1892,6 +1892,8 @@ pub struct RouterOptions {
     /// returns a 503 "build in progress" page on miss, so developers see
     /// their edits or a clear signal — never stale embedded bytes.
     pub watch_web:         bool,
+    /// `[server.web].v2_dir`: a built second web UI served under `/v2/`.
+    pub v2_asset_root:     Option<PathBuf>,
 }
 
 impl Default for RouterOptions {
@@ -1901,6 +1903,7 @@ impl Default for RouterOptions {
             static_asset_root: None,
             github_endpoints:  None,
             watch_web:         false,
+            v2_asset_root:     None,
         }
     }
 }
@@ -1921,6 +1924,7 @@ pub fn build_router_with_options(
         static_asset_root,
         github_endpoints,
         watch_web,
+        v2_asset_root,
     } = options;
     let translation_state = Arc::clone(&state);
     let state_for_canonical_host = Arc::clone(&state);
@@ -1981,13 +1985,27 @@ pub fn build_router_with_options(
         .fallback_service(service_fn(move |req: axum_extract::Request| {
             let dispatch = dispatch.clone();
             let static_asset_root = static_asset_root.clone();
+            let v2_asset_root = v2_asset_root.clone();
             async move {
                 let path = req.uri().path().to_string();
                 let dispatch_path = path.starts_with("/api/")
                     || path == "/health"
                     || (web_enabled && path.starts_with("/auth/"));
+                let v2 = v2_asset_root
+                    .as_deref()
+                    .zip(path.strip_prefix("/v2"))
+                    .filter(|(_, rest)| {
+                        web_enabled
+                            && (rest.is_empty() || rest.starts_with('/'))
+                            && matches!(req.method(), &Method::GET | &Method::HEAD)
+                    });
                 if dispatch_path {
                     dispatch.oneshot(req).await
+                } else if let Some((root, rest)) = v2 {
+                    let headers = req.headers().clone();
+                    Ok::<_, std::convert::Infallible>(
+                        static_files::serve_v2(rest, &headers, root).await,
+                    )
                 } else if web_enabled && removed_web_route(&path) {
                     Ok::<_, std::convert::Infallible>(StatusCode::NOT_FOUND.into_response())
                 } else if web_enabled && matches!(req.method(), &Method::GET | &Method::HEAD) {
