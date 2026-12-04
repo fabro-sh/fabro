@@ -371,18 +371,20 @@ export function useGraphLayout({
 		// and the flat run stays the baseline both must clearly beat.
 		const chosen = async () => {
 			const flat = await getElk().layout(build("OFF"));
-			if (!mayWrap) return flat;
+			if (!mayWrap) return { result: flat, wrapped: false };
 			const single = await getElk().layout(build("SINGLE_EDGE"));
 			const multi = await getElk().layout(build("MULTI_EDGE"));
 			const folded = filled(multi) > filled(single) + 0.02 ? multi : single;
-			return filled(folded) > filled(flat) * 1.25 ? folded : flat;
+			return filled(folded) > filled(flat) * 1.25
+				? { result: folded, wrapped: true }
+				: { result: flat, wrapped: false };
 		};
 
 		void ResultAsync.fromPromise(chosen(), (error: unknown) => ({
 			type: "graph-layout-unavailable" as const,
 			message: String(error),
 		})).match(
-			(result) => {
+			({ result, wrapped }) => {
 				if (cancelled) return;
 				const placed = new Map<string, GraphPoint>();
 				for (const child of result.children ?? [])
@@ -403,8 +405,11 @@ export function useGraphLayout({
 
 				// A band is a run of blocks with no cross-axis gap wide enough to part
 				// them; the wrap leaves a routing lane far wider than the node pitch.
+				// Only a wrapped layout has bands: in a flat one, a routing lane can
+				// part blocks just as widely, and no edge there is a fold.
 				const bands: { lo: number; hi: number }[] = [];
-				for (const at of blocks.map(crossOf).sort((a, b) => a - b)) {
+				const crossings = wrapped ? blocks.map(crossOf) : [];
+				for (const at of crossings.sort((a, b) => a - b)) {
 					const last = bands[bands.length - 1];
 					if (last && at - last.hi <= BAND_GAP)
 						last.hi = Math.max(last.hi, at + crossSize);
