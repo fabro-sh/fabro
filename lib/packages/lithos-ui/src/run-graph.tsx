@@ -97,19 +97,27 @@ export function RunGraph({
 
 	// Nodes are the steps an edge names, kept in step order so ELK's model-order
 	// passes read the workflow the way the trail does.
+	const edges: readonly RunGraphEdge[] =
+		detail.graph?.edges ??
+		detail.steps.slice(1).map((step, i) => ({
+			from: required(detail.steps[i], "detail.steps[i]").id,
+			to: step.id,
+		}));
+	// The layout follows the graph's shape, not the detail object, so a refreshed
+	// detail with the same steps and edges keeps the layout and the reader's
+	// scroll. Nodes render from the current steps (stepById), not the model's.
+	const shape = JSON.stringify([
+		detail.steps.map((step) => step.id),
+		edges.map((edge) => [edge.from, edge.to, edge.kind]),
+	]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the graph's shape, which covers what the model reads.
 	const model = useMemo(() => {
-		const edges: readonly RunGraphEdge[] =
-			detail.graph?.edges ??
-			detail.steps.slice(1).map((step, i) => ({
-				from: required(detail.steps[i], "detail.steps[i]").id,
-				to: step.id,
-			}));
 		const named = new Set(edges.flatMap((e) => [e.from, e.to]));
 		const nodes = detail.steps
 			.map((step, index) => ({ step, index }))
 			.filter(({ step }) => named.size === 0 || named.has(step.id));
 		return { edges, nodes };
-	}, [detail]);
+	}, [shape]);
 
 	const depth = useMemo(
 		() =>
@@ -355,7 +363,8 @@ export function RunGraph({
 									/>
 								))}
 							</svg>
-							{model.nodes.map(({ step }) => {
+							{model.nodes.map((node) => {
+								const step = stepById.get(node.step.id) ?? node.step;
 								const at = placement.get(step.id);
 								if (!at) return null;
 								const stamp = stepStatusStamp[step.status];
