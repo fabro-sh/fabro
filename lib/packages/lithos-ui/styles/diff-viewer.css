@@ -1,0 +1,4 @@
+/* The viewer's one-pixel file gaps reveal this canvas without changing its virtual layout. */
+.lithos-diff-viewer > div:first-child {
+ background: var(--border);
+}

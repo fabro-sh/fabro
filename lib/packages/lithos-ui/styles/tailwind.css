@@ -1,0 +1,11 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./fonts.css";
+@import "./tokens.css";
+@import "./theme.css";
+@import "./utilities.css";
+@import "./base.css";
+@import "./diff-viewer.css";
+@source "../dist";
+@custom-variant dark (&:is(.dark *));

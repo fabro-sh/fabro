@@ -1,0 +1,29 @@
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a,
+  [data-slot="dropdown-menu-item"],
+  [data-slot="dropdown-menu-radio-item"],
+  [data-slot="command-item"] {
+    cursor: pointer;
+    }
+  html {
+    @apply font-sans;
+    }
+  body {
+    @apply bg-background text-foreground antialiased;
+    }
+  ::selection {
+    background: color-mix(in srgb, var(--brand) 18%, transparent);
+    }
+  :root {
+    caret-color: var(--brand);
+    }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+    }
+}

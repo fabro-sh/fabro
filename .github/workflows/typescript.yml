@@ -49,6 +49,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: cd apps/fabro-web && bun run typecheck
       - run: cd lib/packages/fabro-api-client && bun run typecheck
+      - run: cd lib/packages/lithos-ui && bun run typecheck
 
   test:
     name: Test
