@@ -73,7 +73,8 @@ export function SidebarRunRow({
 
 /**
  * The rail's runs by status, for SidebarContent: Active and Blocked open,
- * Older closed, three runs each. A group with no runs does not render.
+ * Older closed, three runs each. A group with no runs and no extra rows does
+ * not render.
  * `extra` adds rows after a group's runs, such as conversations in flight
  * under Active. `onMore` makes a group's "More · N" row do something, such as
  * opening the Runs index.
@@ -86,7 +87,7 @@ export function SidebarRunGroups({
 }: SidebarRunGroupsProps): React.ReactNode {
 	return runGroups.map(({ label, status, limit, showMore, defaultOpen }) => {
 		const groupRuns = runs.filter((run) => run.status === status);
-		if (groupRuns.length === 0) return null;
+		if (groupRuns.length === 0 && !extra?.[status]) return null;
 		const shown = groupRuns.slice(0, limit);
 		const hidden = groupRuns.length - shown.length;
 		return (
