@@ -142,7 +142,11 @@ export function HistoryStrip({
 
 	// One tab stop per strip: the newest bar carries the stop, arrow keys walk
 	// the rest. Without this, each row costs a dozen stops on the way to the next.
-	const [stop, setStop] = useState(items.length - 1);
+	// The stop follows the bar's id, so it stays on that run as items change and
+	// returns to the newest bar when that run leaves the strip.
+	const [stopId, setStopId] = useState<string>();
+	const stopIndex = items.findIndex((item) => item.id === stopId);
+	const stop = stopIndex === -1 ? items.length - 1 : stopIndex;
 	const barRefs = useRef<(HTMLAnchorElement | null)[]>([]);
 	const walk = (event: React.KeyboardEvent, index: number) => {
 		const delta =
@@ -150,7 +154,7 @@ export function HistoryStrip({
 		if (!delta) return;
 		event.preventDefault();
 		const next = Math.min(items.length - 1, Math.max(0, index + delta));
-		setStop(next);
+		setStopId(items[next]?.id);
 		barRefs.current[next]?.focus();
 	};
 
