@@ -52,18 +52,32 @@ async fn daytona_accepts_an_explicit_disk_matching_the_provider_default() {
 }
 
 #[tokio::test]
-async fn daytona_decimal_memory_meets_the_runner_minimum_without_defaulting_disk() {
-    assert_snapshot_request(
+async fn daytona_decimal_memory_below_the_runner_minimum_is_refused_before_any_snapshot() {
+    // 4 GB is 3,815 MiB. Petri passes the request through unrounded, so it
+    // falls below the runner's 4,096 MiB before Daytona is asked for anything.
+    let server = provider_server().await;
+    let snapshots = server
+        .mock_async(|when, then| {
+            when.path_matches(r"^/snapshots");
+            then.status(500);
+        })
+        .await;
+    let error = try_run_daytona(
+        &server,
         EnvironmentResourcesSettings {
             cpu:    Some(2),
             memory: Some("4GB".parse().unwrap()),
             disk:   None,
         },
-        2,
-        4,
-        None,
+        EnvironmentNetworkSettings::default(),
     )
-    .await;
+    .await
+    .expect_err("the run is refused at configure");
+    assert!(
+        error.to_string().contains("at least 2 CPUs and 4096 MiB"),
+        "{error}"
+    );
+    assert_eq!(snapshots.calls_async().await, 0);
 }
 
 async fn assert_snapshot_request(
@@ -155,6 +169,16 @@ async fn run_daytona(
     resources: EnvironmentResourcesSettings,
     network: EnvironmentNetworkSettings,
 ) -> engine::RunOutcome {
+    try_run_daytona(server, resources, network)
+        .await
+        .expect("the run records its failure")
+}
+
+async fn try_run_daytona(
+    server: &MockServer,
+    resources: EnvironmentResourcesSettings,
+    network: EnvironmentNetworkSettings,
+) -> Result<engine::RunOutcome, engine::RunError> {
     let credentials =
         DaytonaCredentials::new("test-key".to_string()).with_api_url(Some(server.base_url()));
     let runtime = RuntimeSpec {
@@ -190,9 +214,7 @@ async fn run_daytona(
     request.resources = resources;
     request.network = network;
 
-    engine::run(request)
-        .await
-        .expect("the run records its failure")
+    engine::run(request).await
 }
 
 #[tokio::test]

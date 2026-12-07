@@ -579,13 +579,13 @@ async fn list_sandbox_files(
     };
     // To `depth` (1, the immediate children, by default), sorted by path,
     // with sizes for files only and names relative to the listed directory.
-    // sandbox-driver counts the immediate children as depth 0 and names each
-    // entry by its path in the workload.
+    // sandbox-driver counts the immediate children as depth 0, names each
+    // entry by its path below the listed directory, and lists in no
+    // particular order.
     let path = resolve_path(&params.path, &record.runtime.working_directory);
     let depth = u32::try_from(params.depth.unwrap_or(1))
         .unwrap_or(u32::MAX)
         .saturating_sub(1);
-    let prefix = format!("{}/", path.trim_end_matches('/'));
     match sandbox.sandbox.files().list(&path, depth).await {
         Ok(mut entries) => {
             entries.sort_by(|left, right| left.path.cmp(&right.path));
@@ -597,10 +597,7 @@ async fn list_sandbox_files(
                         size:   (entry.kind == FileKind::File)
                             .then_some(entry.size)
                             .map(u64::cast_signed),
-                        name:   entry
-                            .path
-                            .strip_prefix(&prefix)
-                            .map_or_else(|| entry.path.clone(), str::to_owned),
+                        name:   entry.path,
                     })
                     .collect(),
             })
