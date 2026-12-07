@@ -1470,6 +1470,7 @@ client_id = "github-client-id"
                         .expect("api base should parse"),
                 ))),
                 static_asset_root: None,
+                v2_asset_root:     None,
                 watch_web:         false,
             },
         );

@@ -102,6 +102,7 @@ impl RealAuthHarness {
                 github_base,
             ))),
             static_asset_root: None,
+            v2_asset_root:     None,
             watch_web:         false,
         });
 

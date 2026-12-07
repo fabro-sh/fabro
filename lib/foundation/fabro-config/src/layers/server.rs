@@ -70,6 +70,8 @@ pub struct ServerWebLayer {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url:     Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v2_dir:  Option<String>,
 }
 
 /// `[server.auth]` — cohesive server auth surface.

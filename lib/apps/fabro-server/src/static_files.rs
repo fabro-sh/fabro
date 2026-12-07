@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use fabro_static::EnvVars;
 use sha2::{Digest, Sha256};
 use tokio::fs;
@@ -38,6 +38,28 @@ const BUILD_IN_PROGRESS_HTML: &str = r#"<!doctype html>
 
 pub async fn serve(path: &str, headers: &HeaderMap) -> Response {
     serve_with_asset_root(path, headers, None, false).await
+}
+
+/// Serves the second web UI configured by `[server.web].v2_dir`. `path` is
+/// the request path after `/v2`. Files come from `root` on disk; browser
+/// navigations that match no file get its `index.html`, as for the main SPA.
+pub async fn serve_v2(path: &str, headers: &HeaderMap, root: &Path) -> Response {
+    if path.is_empty() {
+        return Redirect::permanent("/v2/").into_response();
+    }
+    let normalized = normalize(path);
+    if is_source_map(&normalized) || normalized.split(['/', '\\']).any(|segment| segment == "..") {
+        return (StatusCode::NOT_FOUND, "Static asset not found").into_response();
+    }
+    if let Some(bytes) = read_disk_asset_from_root(root, &normalized).await {
+        return asset_response(&normalized, Asset::from_vec(bytes), headers);
+    }
+    if accepts_html(headers) {
+        if let Some(bytes) = read_disk_asset_from_root(root, "index.html").await {
+            return asset_response("index.html", Asset::from_vec(bytes), headers);
+        }
+    }
+    (StatusCode::NOT_FOUND, "Static asset not found").into_response()
 }
 
 pub async fn serve_install(path: &str, headers: &HeaderMap) -> Response {
