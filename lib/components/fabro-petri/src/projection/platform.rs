@@ -89,10 +89,10 @@ impl RunView {
                 // The patch stays in the blob table; the view carries its
                 // reference for a reader to resolve.
                 let patch = record.patch_blob.as_ref().map(format_blob_ref);
-                if let Some(stage) = stage_id.and_then(|stage_id| projection.stage_mut(&stage_id)) {
-                    if patch.is_some() {
-                        stage.diff.clone_from(&patch);
-                    }
+                if let Some(stage) = stage_id.and_then(|stage_id| projection.stage_mut(&stage_id))
+                    && patch.is_some()
+                {
+                    stage.diff.clone_from(&patch);
                 }
                 projection.checkpoints.push(ViewCheckpoint {
                     seq: u32::try_from(stream_seq).unwrap_or(u32::MAX),

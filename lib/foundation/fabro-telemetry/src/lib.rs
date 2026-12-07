@@ -126,10 +126,10 @@ pub fn shutdown() {
     }
 
     // Join the thread (blocks until final flush subprocess is spawned)
-    if let Ok(mut handle) = global.thread.lock() {
-        if let Some(h) = handle.take() {
-            let _ = h.join();
-        }
+    if let Ok(mut handle) = global.thread.lock()
+        && let Some(h) = handle.take()
+    {
+        let _ = h.join();
     }
 }
 
@@ -163,10 +163,10 @@ pub fn track_inner(event: &str, properties: Value, is_error: bool) {
         message_id: Uuid::new_v4().to_string(),
     };
 
-    if let Ok(sender) = global.sender.lock() {
-        if let Some(tx) = sender.as_ref() {
-            let _ = tx.send(track);
-        }
+    if let Ok(sender) = global.sender.lock()
+        && let Some(tx) = sender.as_ref()
+    {
+        let _ = tx.send(track);
     }
 }
 

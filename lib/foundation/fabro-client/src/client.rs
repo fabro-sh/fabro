@@ -415,18 +415,18 @@ impl Client {
             Ok(response) => Ok(response),
             Err(err) => {
                 let mapped = classify_api_error(err).await;
-                if self.should_refresh(mapped.failure.as_ref()) {
-                    if let Some(failed_token) = state.bearer_token.as_deref() {
-                        self.refresh_access_token(failed_token).await?;
-                        let state = self.current_state();
-                        let retry_response = self
-                            .with_request_timeout(Box::pin(request(state.client.clone())))
-                            .await?;
-                        return match retry_response {
-                            Ok(response) => Ok(response),
-                            Err(err) => Err(classify_api_error(err).await.error),
-                        };
-                    }
+                if self.should_refresh(mapped.failure.as_ref())
+                    && let Some(failed_token) = state.bearer_token.as_deref()
+                {
+                    self.refresh_access_token(failed_token).await?;
+                    let state = self.current_state();
+                    let retry_response = self
+                        .with_request_timeout(Box::pin(request(state.client.clone())))
+                        .await?;
+                    return match retry_response {
+                        Ok(response) => Ok(response),
+                        Err(err) => Err(classify_api_error(err).await.error),
+                    };
                 }
                 Err(mapped.error)
             }
@@ -595,16 +595,16 @@ impl Client {
         match classify_http_response(response).await? {
             Ok(response) => Ok(Ok(response)),
             Err(failure) => {
-                if self.should_refresh(Some(failure.api_failure())) {
-                    if let Some(failed_token) = state.bearer_token.as_deref() {
-                        self.refresh_access_token(failed_token).await?;
-                        let state = self.current_state();
-                        let response = self
-                            .with_request_timeout(Box::pin(request(state.http_client.clone())))
-                            .await?
-                            .map_err(Into::into)?;
-                        return classify_http_response(response).await;
-                    }
+                if self.should_refresh(Some(failure.api_failure()))
+                    && let Some(failed_token) = state.bearer_token.as_deref()
+                {
+                    self.refresh_access_token(failed_token).await?;
+                    let state = self.current_state();
+                    let response = self
+                        .with_request_timeout(Box::pin(request(state.http_client.clone())))
+                        .await?
+                        .map_err(Into::into)?;
+                    return classify_http_response(response).await;
                 }
                 Ok(Err(failure))
             }

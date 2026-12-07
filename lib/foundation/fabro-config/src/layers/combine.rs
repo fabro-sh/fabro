@@ -213,24 +213,23 @@ fn combine_hooks(fallback: &[HookEntry], current: Vec<HookEntry>) -> Vec<HookEnt
     let mut appended_ids = Vec::new();
 
     for fallback_entry in fallback {
-        if let Some(id) = &fallback_entry.id {
-            if let Some(replacement) = current
+        if let Some(id) = &fallback_entry.id
+            && let Some(replacement) = current
                 .iter()
                 .find(|entry| entry.id.as_deref() == Some(id.as_str()))
-            {
-                out.push(replacement.clone());
-                appended_ids.push(id.clone());
-                continue;
-            }
+        {
+            out.push(replacement.clone());
+            appended_ids.push(id.clone());
+            continue;
         }
         out.push(fallback_entry.clone());
     }
 
     for current_entry in current {
-        if let Some(id) = &current_entry.id {
-            if appended_ids.contains(id) {
-                continue;
-            }
+        if let Some(id) = &current_entry.id
+            && appended_ids.contains(id)
+        {
+            continue;
         }
         out.push(current_entry);
     }

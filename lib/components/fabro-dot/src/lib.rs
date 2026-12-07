@@ -204,34 +204,33 @@ impl WorkflowGraph {
     ) -> Result<Vec<GraphReference<'_>>, StaticReferenceError> {
         let mut found = Vec::new();
 
-        if let Some(goal) = self.workflow.attrs.get("goal") {
-            if let Some(goal_text) = goal.value.as_str().filter(|goal| !goal.is_empty()) {
-                let kind = if let Some(reference) = goal_text.strip_prefix('@') {
-                    validate_static_reference(reference, ReferenceKind::GraphGoalFile)?;
-                    GraphReferenceKind::GoalFile { reference }
-                } else {
-                    GraphReferenceKind::GoalInline { content: goal_text }
-                };
-                found.push(GraphReference {
-                    kind,
-                    node: None,
-                    line: goal.span.line,
-                    column: goal.span.column,
-                });
-            }
+        if let Some(goal) = self.workflow.attrs.get("goal")
+            && let Some(goal_text) = goal.value.as_str().filter(|goal| !goal.is_empty())
+        {
+            let kind = if let Some(reference) = goal_text.strip_prefix('@') {
+                validate_static_reference(reference, ReferenceKind::GraphGoalFile)?;
+                GraphReferenceKind::GoalFile { reference }
+            } else {
+                GraphReferenceKind::GoalInline { content: goal_text }
+            };
+            found.push(GraphReference {
+                kind,
+                node: None,
+                line: goal.span.line,
+                column: goal.span.column,
+            });
         }
 
-        if position == GraphPosition::Entrypoint {
-            if let Some(stylesheet) = self.workflow.attrs.get("model_stylesheet") {
-                if let Some(content) = stylesheet.value.as_str().filter(|css| !css.is_empty()) {
-                    found.push(GraphReference {
-                        kind:   GraphReferenceKind::ModelStylesheetInline { content },
-                        node:   None,
-                        line:   stylesheet.span.line,
-                        column: stylesheet.span.column,
-                    });
-                }
-            }
+        if position == GraphPosition::Entrypoint
+            && let Some(stylesheet) = self.workflow.attrs.get("model_stylesheet")
+            && let Some(content) = stylesheet.value.as_str().filter(|css| !css.is_empty())
+        {
+            found.push(GraphReference {
+                kind:   GraphReferenceKind::ModelStylesheetInline { content },
+                node:   None,
+                line:   stylesheet.span.line,
+                column: stylesheet.span.column,
+            });
         }
 
         for node in &self.workflow.nodes {
@@ -269,19 +268,18 @@ fn node_references<'graph>(
         });
     }
 
-    if let Some(prompt) = node.attrs.get("prompt") {
-        if let Some(content) = prompt
+    if let Some(prompt) = node.attrs.get("prompt")
+        && let Some(content) = prompt
             .value
             .as_str()
             .filter(|prompt| !prompt.starts_with('@'))
-        {
-            found.push(GraphReference {
-                kind:   GraphReferenceKind::InlinePrompt { content },
-                node:   Some(&node.id),
-                line:   prompt.span.line,
-                column: prompt.span.column,
-            });
-        }
+    {
+        found.push(GraphReference {
+            kind:   GraphReferenceKind::InlinePrompt { content },
+            node:   Some(&node.id),
+            line:   prompt.span.line,
+            column: prompt.span.column,
+        });
     }
     Ok(())
 }

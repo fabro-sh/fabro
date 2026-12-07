@@ -1065,10 +1065,10 @@ pub async fn enable_auto_merge_with_client(
 /// (or any other non-SSH format) are returned unchanged.
 pub fn ssh_url_to_https(url: &str) -> String {
     // Match `git@<host>:<path>` (standard SSH URL format)
-    if let Some(rest) = url.strip_prefix("git@") {
-        if let Some((host, path)) = rest.split_once(':') {
-            return format!("https://{host}/{path}");
-        }
+    if let Some(rest) = url.strip_prefix("git@")
+        && let Some((host, path)) = rest.split_once(':')
+    {
+        return format!("https://{host}/{path}");
     }
     // Match `ssh://git@<host>/<path>`
     if let Some(rest) = url.strip_prefix("ssh://git@") {

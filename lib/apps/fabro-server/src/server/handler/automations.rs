@@ -175,15 +175,15 @@ async fn create_automation_run(
     // An automation's API trigger should both create and start the run; otherwise
     // the run sits in `Submitted` forever because the scheduler only claims
     // `Runnable`. Mirror what the UI does for a manual create-then-start flow.
-    if response.status().is_success() {
-        if let Err(err) = lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await {
-            tracing::warn!(
-                %run_id,
-                automation_id = %automation.id,
-                error = ?err,
-                "Created automation run but failed to start it",
-            );
-        }
+    if response.status().is_success()
+        && let Err(err) = lifecycle::queue_run_start(state.as_ref(), run_id, false, actor).await
+    {
+        tracing::warn!(
+            %run_id,
+            automation_id = %automation.id,
+            error = ?err,
+            "Created automation run but failed to start it",
+        );
     }
 
     response

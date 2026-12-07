@@ -76,7 +76,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - name: Set up zig
@@ -89,7 +89,8 @@ jobs:
         if: matrix.musl
         uses: taiki-e/install-action@773334c0e05d7e699e4d78234494308223f3a2cf # v2
         with:
-          tool: cargo-zigbuild
+          # Handles the Cortex-A53 linker flag on aarch64-linux-musl.
+          tool: cargo-zigbuild@0.24.1
 
       - uses: taiki-e/install-action@773334c0e05d7e699e4d78234494308223f3a2cf # nextest
 

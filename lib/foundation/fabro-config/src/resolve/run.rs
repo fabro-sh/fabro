@@ -140,20 +140,20 @@ fn resolve_integrations_github(
             });
             continue;
         }
-        if let Some(first) = additional_repositories.first() {
-            if !first.same_owner(&slug) {
-                errors.push(ResolveError::Invalid {
-                    path,
-                    reason: format!(
-                        "`{value}` has owner `{}` but `{first}` has owner `{}`; all repositories \
+        if let Some(first) = additional_repositories.first()
+            && !first.same_owner(&slug)
+        {
+            errors.push(ResolveError::Invalid {
+                path,
+                reason: format!(
+                    "`{value}` has owner `{}` but `{first}` has owner `{}`; all repositories \
                          must share one owner because one GitHub App installation covers one \
                          account",
-                        slug.owner(),
-                        first.owner()
-                    ),
-                });
-                continue;
-            }
+                    slug.owner(),
+                    first.owner()
+                ),
+            });
+            continue;
         }
         additional_repositories.insert(slug);
     }
@@ -193,16 +193,16 @@ fn validate_additional_repository_permissions(
         });
         return;
     };
-    if let Ok(literal) = contents.resolve_with(&mut ResolveCtx::new()) {
-        if !RunIntegrationsGithubSettings::contents_permission_allows_repository_access(&literal) {
-            errors.push(ResolveError::Invalid {
-                path:   "run.integrations.github.permissions.contents".to_string(),
-                reason: format!(
-                    "additional repositories require `contents = \"read\"` or `contents = \
+    if let Ok(literal) = contents.resolve_with(&mut ResolveCtx::new())
+        && !RunIntegrationsGithubSettings::contents_permission_allows_repository_access(&literal)
+    {
+        errors.push(ResolveError::Invalid {
+            path:   "run.integrations.github.permissions.contents".to_string(),
+            reason: format!(
+                "additional repositories require `contents = \"read\"` or `contents = \
                      \"write\"`, got `{literal}`"
-                ),
-            });
-        }
+            ),
+        });
     }
 }
 

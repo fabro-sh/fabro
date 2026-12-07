@@ -75,10 +75,10 @@ pub(crate) fn bench_tests(args: BenchTestsArgs) -> Result<()> {
         .join(&profile)
         .join("junit.xml");
 
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-        }
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     let mut writer = open_csv_writer(&output)?;
 

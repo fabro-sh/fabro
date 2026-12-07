@@ -329,10 +329,10 @@ impl CredentialEnv {
         for index in 0..count {
             for prefix in ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"] {
                 let key = format!("{prefix}{index}");
-                if !env.contains_key(key.as_str()) {
-                    if let Some(value) = self.inner.ambient_env(&key) {
-                        env.insert(key.into(), value.into());
-                    }
+                if !env.contains_key(key.as_str())
+                    && let Some(value) = self.inner.ambient_env(&key)
+                {
+                    env.insert(key.into(), value.into());
                 }
             }
         }

@@ -253,12 +253,11 @@ fn resolve_manifest_goal(
 ) -> Result<Option<types::ManifestGoal>> {
     // Precedence 1: CLI args (`--goal` / `--goal-file`). These are already
     // resolved to absolute paths by `overrides::goal_layer_from_args`.
-    if let Some(run_overrides) = run_overrides {
-        if let Some(resolved) = resolve_run_goal_from_layer(run_overrides, working_directory)
+    if let Some(run_overrides) = run_overrides
+        && let Some(resolved) = resolve_run_goal_from_layer(run_overrides, working_directory)
             .context("failed to resolve --goal-file contents")?
-        {
-            return Ok(Some(resolved_goal_to_manifest(resolved)));
-        }
+    {
+        return Ok(Some(resolved_goal_to_manifest(resolved)));
     }
 
     // Precedence 2: merged config `run.goal`. Config-sourced `goal.file`
@@ -521,7 +520,8 @@ fn none_target_for_unversioned_directory(
     if repository.is_bare() {
         return Err(RunTargetDerivationError::BareRepository);
     }
-    let outcome = match repository.head() {
+
+    match repository.head() {
         Err(source)
             if matches!(
                 source.code(),
@@ -533,8 +533,7 @@ fn none_target_for_unversioned_directory(
         Err(source) => Err(RunTargetDerivationError::Head { source }),
         Ok(head) if !head.is_branch() => Err(RunTargetDerivationError::DetachedHead),
         Ok(_) => Err(RunTargetDerivationError::NoAttachedBranch),
-    };
-    outcome
+    }
 }
 
 /// The configured `run.scm` GitHub repository for a resolved local workflow.

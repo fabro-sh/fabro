@@ -624,10 +624,10 @@ async fn connect_worker_control_stream(
 }
 
 fn classify_tungstenite_error(error: tungstenite::Error) -> WorkerControlConnectError {
-    if let tungstenite::Error::Http(response) = &error {
-        if response.status().as_u16() == 410 {
-            return WorkerControlConnectError::InvalidCursor;
-        }
+    if let tungstenite::Error::Http(response) = &error
+        && response.status().as_u16() == 410
+    {
+        return WorkerControlConnectError::InvalidCursor;
     }
     WorkerControlConnectError::Other(anyhow::Error::new(error))
 }

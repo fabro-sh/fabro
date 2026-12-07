@@ -428,13 +428,12 @@ impl Tracker for GitHubTracker {
             .await?;
 
             for node in &nodes {
-                if let Some(issue) = normalize_github_item(node) {
-                    if state_names
+                if let Some(issue) = normalize_github_item(node)
+                    && state_names
                         .iter()
                         .any(|s| s.eq_ignore_ascii_case(&issue.state))
-                    {
-                        all_issues.push(issue);
-                    }
+                {
+                    all_issues.push(issue);
                 }
             }
 
@@ -478,10 +477,10 @@ impl Tracker for GitHubTracker {
             .await?;
 
             for node in &nodes {
-                if let Some(issue) = normalize_github_item(node) {
-                    if id_set.contains(issue.id.as_str()) {
-                        issue_map.insert(issue.id.clone(), issue);
-                    }
+                if let Some(issue) = normalize_github_item(node)
+                    && id_set.contains(issue.id.as_str())
+                {
+                    issue_map.insert(issue.id.clone(), issue);
                 }
             }
 

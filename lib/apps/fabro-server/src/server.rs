@@ -3873,10 +3873,10 @@ pub(in crate::server) fn settle_managed_run_at_terminal_record(
     run_id: RunId,
     record: &PlatformRecord,
 ) {
-    if let PlatformRecord::RunLifecycle(record) = record {
-        if is_terminal_transition(record) {
-            apply_lifecycle_to_managed_run(state, run_id, record);
-        }
+    if let PlatformRecord::RunLifecycle(record) = record
+        && is_terminal_transition(record)
+    {
+        apply_lifecycle_to_managed_run(state, run_id, record);
     }
 }
 

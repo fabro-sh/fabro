@@ -15,7 +15,8 @@ pub(super) type IOReturn = i32;
 pub(super) const kIOReturnSuccess: IOReturn = 0;
 
 #[link(name = "IOKit", kind = "framework")]
-extern "C" {
+#[expect(unsafe_code, reason = "Declares the macOS IOKit C API.")]
+unsafe extern "C" {
     pub(super) fn IOPMAssertionCreateWithName(
         assertion_type: CFStringRef,
         assertion_level: u32,

@@ -69,14 +69,14 @@ async fn sse_stream_contains_expected_event_types() {
     // belong to, so the run's stages show up as `visit.started`.
     let mut event_types: Vec<String> = Vec::new();
     for line in sse_data.lines() {
-        if let Some(json_str) = line.strip_prefix("data:") {
-            if let Ok(item) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                let name = item["item"]["record"]["body"]["event"]
-                    .as_str()
-                    .or_else(|| item["item"]["derived"]["event"].as_str());
-                if let Some(name) = name {
-                    event_types.push(name.to_string());
-                }
+        if let Some(json_str) = line.strip_prefix("data:")
+            && let Ok(item) = serde_json::from_str::<serde_json::Value>(json_str.trim())
+        {
+            let name = item["item"]["record"]["body"]["event"]
+                .as_str()
+                .or_else(|| item["item"]["derived"]["event"].as_str());
+            if let Some(name) = name {
+                event_types.push(name.to_string());
             }
         }
     }

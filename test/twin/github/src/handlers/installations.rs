@@ -28,11 +28,11 @@ pub async fn get_installation(
     // Verify JWT against registered apps
     let mut authenticated = false;
     for app in state.apps.values() {
-        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem) {
-            if app_id == app.config.app_id {
-                authenticated = true;
-                break;
-            }
+        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem)
+            && app_id == app.config.app_id
+        {
+            authenticated = true;
+            break;
         }
     }
 
@@ -96,11 +96,11 @@ pub async fn create_access_token(
     // Verify JWT
     let mut authenticated_app_id: Option<String> = None;
     for app in state.apps.values() {
-        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem) {
-            if app_id == app.config.app_id {
-                authenticated_app_id = Some(app_id);
-                break;
-            }
+        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem)
+            && app_id == app.config.app_id
+        {
+            authenticated_app_id = Some(app_id);
+            break;
         }
     }
 

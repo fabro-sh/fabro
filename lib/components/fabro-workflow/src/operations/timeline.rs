@@ -33,15 +33,15 @@ impl FromStr for ForkTarget {
             }
             return Ok(Self::Ordinal(n));
         }
-        if let Some((name, visit)) = s.rsplit_once('@') {
-            if !name.is_empty() && !visit.is_empty() {
-                if let Ok(visit) = visit.parse::<usize>() {
-                    if visit == 0 {
-                        return Err(Error::Validation("visit number must be >= 1".to_string()));
-                    }
-                    return Ok(Self::SpecificVisit(name.to_string(), visit));
-                }
+        if let Some((name, visit)) = s.rsplit_once('@')
+            && !name.is_empty()
+            && !visit.is_empty()
+            && let Ok(visit) = visit.parse::<usize>()
+        {
+            if visit == 0 {
+                return Err(Error::Validation("visit number must be >= 1".to_string()));
             }
+            return Ok(Self::SpecificVisit(name.to_string(), visit));
         }
         if s.trim().is_empty() {
             return Err(Error::Validation("a target names a checkpoint".to_string()));

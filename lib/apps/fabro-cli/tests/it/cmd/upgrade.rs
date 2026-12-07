@@ -42,10 +42,10 @@ fn brew_command(context: &TestContext, formula: &str, version: &str) -> Command 
     let mut cmd = Command::new(&brew_fabro);
     cmd.current_dir(&context.temp_dir);
     for (key, _) in std::env::vars_os() {
-        if let Some(s) = key.to_str() {
-            if s.starts_with("FABRO_") {
-                cmd.env_remove(&key);
-            }
+        if let Some(s) = key.to_str()
+            && s.starts_with("FABRO_")
+        {
+            cmd.env_remove(&key);
         }
     }
     cmd.env(EnvVars::NO_COLOR, "1");

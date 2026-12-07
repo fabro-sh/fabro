@@ -147,17 +147,16 @@ async fn handle_enable_auto_merge(
         for ((_, repo), prs) in &mut state.pull_requests {
             for pr in prs.iter_mut() {
                 if pr.node_id == pr_id {
-                    if let GraphqlActor::InstallationToken(token) = actor {
-                        if ensure_repo_permission(
+                    if let GraphqlActor::InstallationToken(token) = actor
+                        && ensure_repo_permission(
                             token,
                             repo,
                             TokenPermission::PullRequests,
                             PermissionLevel::Write,
                         )
                         .is_err()
-                        {
-                            return graphql_permission_error_response();
-                        }
+                    {
+                        return graphql_permission_error_response();
                     }
                     pr.auto_merge = Some(AutoMerge {
                         enabled_at:   now.clone(),
@@ -250,16 +249,15 @@ async fn handle_org_project_query(
         .unwrap_or(0);
 
     let state = state.read().await;
-    if let GraphqlActor::InstallationToken(token) = actor {
-        if ensure_permission(
+    if let GraphqlActor::InstallationToken(token) = actor
+        && ensure_permission(
             token,
             TokenPermission::OrganizationProjects,
             PermissionLevel::Read,
         )
         .is_err()
-        {
-            return graphql_project_lookup_inaccessible_response(number);
-        }
+    {
+        return graphql_project_lookup_inaccessible_response(number);
     }
     for project in &state.projects {
         if project.owner == owner
@@ -359,18 +357,16 @@ async fn handle_project_items_query(
     let state = state.read().await;
     for project in &state.projects {
         if project.node_id == project_id {
-            if project.owner_type == OwnerType::Organization {
-                if let GraphqlActor::InstallationToken(token) = actor {
-                    if ensure_permission(
-                        token,
-                        TokenPermission::OrganizationProjects,
-                        PermissionLevel::Read,
-                    )
-                    .is_err()
-                    {
-                        return graphql_permission_error_response();
-                    }
-                }
+            if project.owner_type == OwnerType::Organization
+                && let GraphqlActor::InstallationToken(token) = actor
+                && ensure_permission(
+                    token,
+                    TokenPermission::OrganizationProjects,
+                    PermissionLevel::Read,
+                )
+                .is_err()
+            {
+                return graphql_permission_error_response();
             }
             let nodes: Vec<serde_json::Value> = project
                 .items
@@ -465,18 +461,16 @@ async fn handle_project_field_query(
     let state = state.read().await;
     for project in &state.projects {
         if project.node_id == project_id {
-            if project.owner_type == OwnerType::Organization {
-                if let GraphqlActor::InstallationToken(token) = actor {
-                    if ensure_permission(
-                        token,
-                        TokenPermission::OrganizationProjects,
-                        PermissionLevel::Read,
-                    )
-                    .is_err()
-                    {
-                        return graphql_permission_error_response();
-                    }
-                }
+            if project.owner_type == OwnerType::Organization
+                && let GraphqlActor::InstallationToken(token) = actor
+                && ensure_permission(
+                    token,
+                    TokenPermission::OrganizationProjects,
+                    PermissionLevel::Read,
+                )
+                .is_err()
+            {
+                return graphql_permission_error_response();
             }
             let options: Vec<serde_json::Value> = project
                 .status_options
@@ -531,18 +525,16 @@ async fn handle_update_project_item(
     let mut state = state.write().await;
     for project in &mut state.projects {
         if project.node_id == project_id {
-            if project.owner_type == OwnerType::Organization {
-                if let GraphqlActor::InstallationToken(token) = actor {
-                    if ensure_permission(
-                        token,
-                        TokenPermission::OrganizationProjects,
-                        PermissionLevel::Write,
-                    )
-                    .is_err()
-                    {
-                        return graphql_permission_error_response();
-                    }
-                }
+            if project.owner_type == OwnerType::Organization
+                && let GraphqlActor::InstallationToken(token) = actor
+                && ensure_permission(
+                    token,
+                    TokenPermission::OrganizationProjects,
+                    PermissionLevel::Write,
+                )
+                .is_err()
+            {
+                return graphql_permission_error_response();
             }
             // Find the option name by ID
             let option_name = project

@@ -10,7 +10,7 @@ cd "$repo_root"
 
 # Toolchains CI uses (.github/workflows/rust.yml): stable for build and test,
 # the pinned nightly for rustfmt and clippy.
-rust_stable="1.97.1"
+rust_stable="1.100.1"
 rust_nightly="nightly-2026-04-14"
 
 step() {

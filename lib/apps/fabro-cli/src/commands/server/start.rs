@@ -380,28 +380,23 @@ async fn execute_daemon(
                 return Err(err);
             }
         };
-        if let Some(daemon) = daemon {
-            if try_health(&daemon.bind).await {
-                if announce {
-                    let pid = child.id().unwrap_or_default();
-                    maybe_warn_host_port_fallback(bind, &daemon.bind, printer);
-                    fabro_util::printerr!(
-                        printer,
-                        "Server started (pid {}) on {}",
-                        pid,
-                        daemon.bind
-                    );
-                    if let Some(url) = super::bind_to_browser_url(&daemon.bind) {
-                        let styled = match styles {
-                            Some(s) => format!("{}", s.cyan.apply_to(&url)),
-                            None => url,
-                        };
-                        fabro_util::printerr!(printer, "Web UI: {styled}");
-                    }
-                    print_auth_methods(printer, serve_args);
+        if let Some(daemon) = daemon
+            && try_health(&daemon.bind).await
+        {
+            if announce {
+                let pid = child.id().unwrap_or_default();
+                maybe_warn_host_port_fallback(bind, &daemon.bind, printer);
+                fabro_util::printerr!(printer, "Server started (pid {}) on {}", pid, daemon.bind);
+                if let Some(url) = super::bind_to_browser_url(&daemon.bind) {
+                    let styled = match styles {
+                        Some(s) => format!("{}", s.cyan.apply_to(&url)),
+                        None => url,
+                    };
+                    fabro_util::printerr!(printer, "Web UI: {styled}");
                 }
-                return Ok(());
+                print_auth_methods(printer, serve_args);
             }
+            return Ok(());
         }
 
         if let Ok(Some(status)) = child.try_wait() {

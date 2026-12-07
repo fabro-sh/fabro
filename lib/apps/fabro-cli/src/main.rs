@@ -39,9 +39,7 @@ use tracing::debug;
 
 use crate::command_context::CommandContext;
 
-#[expect(clippy::print_stderr, reason = "fatal error reporting before exit")]
-#[tokio::main]
-async fn main() {
+fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let subcommand = raw_args.get(1).map(String::as_str);
     let subcommand_arg = raw_args.get(2).map(String::as_str);
@@ -61,11 +59,12 @@ async fn main() {
     let worker_token = if subcommand == Some("__run-worker") {
         let worker_token = process_env_var(EnvVars::FABRO_WORKER_TOKEN);
         #[expect(
+            unsafe_code,
             clippy::disallowed_methods,
-            reason = "Scrub the worker bearer from this process's env before any \
-                      child process is spawned, so no descendant can inherit it."
+            reason = "Scrub the worker bearer before it can leak to subprocesses."
         )]
-        {
+        // SAFETY: no other threads are running yet; Tokio starts in run().
+        unsafe {
             std::env::remove_var(EnvVars::FABRO_WORKER_TOKEN);
         }
         worker_token
@@ -73,6 +72,12 @@ async fn main() {
         None
     };
 
+    run(&raw_args, worker_token);
+}
+
+#[expect(clippy::print_stderr, reason = "fatal error reporting before exit")]
+#[tokio::main]
+async fn run(raw_args: &[String], worker_token: Option<String>) {
     install_miette_hook();
 
     tel_panic::install_panic_hook();
@@ -88,7 +93,7 @@ async fn main() {
     // An empty command_name means no subcommand was invoked (landing was shown);
     // don't emit a tracking event for that case.
     if !command_name.is_empty() {
-        let command = sanitize::sanitize_command(&raw_args, &command_name);
+        let command = sanitize::sanitize_command(raw_args, &command_name);
         let repository = git::repository_identifier();
         let ci = process_env_var(EnvVars::CI).is_some();
         if is_error {
