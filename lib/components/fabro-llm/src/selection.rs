@@ -303,7 +303,7 @@ mod tests {
             resolve_selection(&catalog, Some("sonnet"), None, &eligible(&["anthropic"])).unwrap();
         assert_eq!(selected, SelectedModel {
             provider: builtin::anthropic(),
-            model:    "claude-sonnet-5".to_string(),
+            model:    "claude-sonnet-5.5".to_string(),
         });
     }
 
