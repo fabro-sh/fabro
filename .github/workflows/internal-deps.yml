@@ -320,9 +320,9 @@ jobs:
           {
             echo "The nightly internal dependency update failed: $RUN_URL"
             echo
-            echo "It moved Cargo.lock to the current main of each internal library with \`cargo update -p\` and ran the Linux test suite against it. Whoever broke an API this repository uses fixes it here promptly."
+            echo "The dependency update or a subsequent validation step failed. Check the run log for the failing step; the Linux test suite may not have started."
             echo
-            echo "${SUMMARY:-No summary was recorded: the run failed before \`cargo update\` finished.}"
+            echo "${SUMMARY:-No summary was recorded: the dependency update step did not finish.}"
           } > "$body"
           if [ -n "$issue" ]; then
             gh api "$repo_api/issues/$issue/comments" -F body=@"$body" --silent

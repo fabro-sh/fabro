@@ -1,0 +1,7 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": ["node", "bun"]
+	},
+	"include": ["vite.config.ts", "scripts/**/*.ts"]
+}

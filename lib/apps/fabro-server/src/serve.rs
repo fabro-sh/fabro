@@ -769,6 +769,11 @@ where
         web_enabled,
         #[cfg(debug_assertions)]
         watch_web,
+        v2_asset_root: resolved_server_settings
+            .web
+            .v2_dir
+            .as_ref()
+            .map(PathBuf::from),
         ..RouterOptions::default()
     });
     let bound_listener = bind_listener(&bind_request).await?;

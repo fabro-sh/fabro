@@ -1,0 +1,49 @@
+:root {
+    /* Uncoated near-white grounds, ink, hairlines */
+    --background: #f9f9f9;
+    --foreground: #16181a;
+    --card: #ffffff;
+    --card-foreground: #16181a;
+    --popover: #ffffff;
+    --popover-foreground: #16181a;
+    /*
+     * Lithos brand palette: the key blue #2974e7 carries buttons, highlights,
+     * and focus; #91b7f0 is the lighter blue for subtle UI details; brand-ink is
+     * the key color deepened one step, reserved for small text that must hold
+     * AA contrast.
+     */
+    --brand: #2974e7;
+    --brand-subtle: #91b7f0;
+    --brand-ink: color-mix(in oklab, var(--brand) 82%, black);
+    /*
+     * Fill Blue: the key deepened one step so white 10px mono labels on
+     * text-bearing primaries (START, Run, Approve, Merge) hold AA — the raw
+     * key measures 4.42:1, this measures 4.77:1. Icons, selection, focus,
+     * caret, and arcs keep the raw key per the Blue Statute.
+     */
+    --primary: #276fdd;
+    --primary-foreground: #ffffff;
+    --secondary: #efeeea;
+    --secondary-foreground: #16181a;
+    --muted: #efeeea;
+    --muted-foreground: #5c5b57;
+    --accent: #eae8e3;
+    --accent-foreground: #16181a;
+    --destructive: #b3261e;
+    --border: #e3e1dc;
+    --rule: #c9c7c4;
+    --input: #d9d7d2;
+    --ring: var(--brand);
+    --pr-open: #15803d;
+    --pr-merged: #6d28d9;
+    --attention: #9a6700;
+    --radius: 0.25rem;
+    --sidebar: #f4f3f1;
+    --sidebar-foreground: #16181a;
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #eae8e3;
+    --sidebar-accent-foreground: #16181a;
+    --sidebar-border: #e3e1dc;
+    --sidebar-ring: var(--brand);
+}
