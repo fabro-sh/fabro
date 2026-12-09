@@ -6,9 +6,10 @@
 //! `config["mcps"]`, and those keys are the only place the hook service and
 //! the agent step read them from. A command hook whose `sandbox` is `false`
 //! runs `sh -c` in the worker, and a `stdio` MCP server is a child process
-//! of the worker that keeps its environment. [`find`] names every one of
-//! them in the admitted graphs, so the server can refuse a run its policy
-//! does not allow before anything starts.
+//! of the worker that keeps its environment.
+//! [`Admitted::host_processes`] and [`AdmittedGraphs::host_processes`] name
+//! every one of them in the admitted graphs, so the server can refuse a run its
+//! policy does not allow before anything starts.
 
 use std::collections::BTreeSet;
 use std::fmt;
