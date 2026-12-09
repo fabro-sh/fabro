@@ -189,7 +189,6 @@ fn resolve_web(layer: Option<&ServerWebLayer>) -> ServerWebSettings {
             .enabled
             .expect("defaults.toml should provide server.web.enabled"),
         url,
-        v2_dir: layer.v2_dir.clone(),
     }
 }
 

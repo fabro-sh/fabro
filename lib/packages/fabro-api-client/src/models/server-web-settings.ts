@@ -17,8 +17,4 @@
 export interface ServerWebSettings {
     'enabled': boolean;
     'url': string;
-    /**
-     * A build of the second web UI on disk, served under `/v2/` in place of the embedded one.
-     */
-    'v2_dir'?: string;
 }

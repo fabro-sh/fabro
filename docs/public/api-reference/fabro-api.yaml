@@ -15588,9 +15588,6 @@ components:
           type: boolean
         url:
           type: string
-        v2_dir:
-          type: string
-          description: A build of the second web UI on disk, served under `/v2/` in place of the embedded one.
 
     ServerAuthSettings:
       type: object
