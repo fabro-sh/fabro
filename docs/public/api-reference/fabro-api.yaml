@@ -15590,7 +15590,7 @@ components:
           type: string
         v2_dir:
           type: string
-          description: A built second web UI on disk, served under `/v2/` beside the embedded one.
+          description: A build of the second web UI on disk, served under `/v2/` in place of the embedded one.
 
     ServerAuthSettings:
       type: object

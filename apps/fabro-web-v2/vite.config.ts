@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 const fabroServer = process.env["FABRO_SERVER"] ?? "http://127.0.0.1:32276";
 
 export default defineConfig({
-	// The Fabro server serves the build under /v2/ ([server.web] v2_dir).
+	// The Fabro server serves the build under /v2/.
 	base: "/v2/",
 	plugins: [react(), tailwindcss()],
 	resolve: {

@@ -1,8 +1,10 @@
 # fabro-web-v2
 
-The second Fabro web UI, built on `@lithos/ui` (`lib/packages/lithos-ui`). A Fabro server serves a build of it under `/v2/` when `[server.web] v2_dir` names the build's directory. It reads and changes runs through the server's `/api/v1` with the browser session of the main web UI.
+The second Fabro web UI, built on `@lithos/ui` (`lib/packages/lithos-ui`). Every Fabro build embeds a production build of it, made by `cargo dev spa refresh` alongside the main web UI, and serves it under `/v2/`. `[server.web] v2_dir` overrides the embedded build with one on disk. It reads and changes runs through the server's `/api/v1` with the browser session of the main web UI.
 
-## Build
+## Build an override
+
+To serve a build other than the embedded one:
 
 ```sh
 bun install                    # at the repository root

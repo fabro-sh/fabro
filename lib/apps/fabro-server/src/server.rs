@@ -1892,7 +1892,8 @@ pub struct RouterOptions {
     /// returns a 503 "build in progress" page on miss, so developers see
     /// their edits or a clear signal — never stale embedded bytes.
     pub watch_web:         bool,
-    /// `[server.web].v2_dir`: a built second web UI served under `/v2/`.
+    /// `[server.web].v2_dir`: a build of the second web UI that `/v2/`
+    /// serves in place of the embedded one.
     pub v2_asset_root:     Option<PathBuf>,
 }
 
@@ -1991,20 +1992,17 @@ pub fn build_router_with_options(
                 let dispatch_path = path.starts_with("/api/")
                     || path == "/health"
                     || (web_enabled && path.starts_with("/auth/"));
-                let v2 = v2_asset_root
-                    .as_deref()
-                    .zip(path.strip_prefix("/v2"))
-                    .filter(|(_, rest)| {
-                        web_enabled
-                            && (rest.is_empty() || rest.starts_with('/'))
-                            && matches!(req.method(), &Method::GET | &Method::HEAD)
-                    });
+                let v2_rest = path.strip_prefix("/v2").filter(|rest| {
+                    web_enabled
+                        && (rest.is_empty() || rest.starts_with('/'))
+                        && matches!(req.method(), &Method::GET | &Method::HEAD)
+                });
                 if dispatch_path {
                     dispatch.oneshot(req).await
-                } else if let Some((root, rest)) = v2 {
+                } else if let Some(rest) = v2_rest {
                     let headers = req.headers().clone();
                     Ok::<_, std::convert::Infallible>(
-                        static_files::serve_v2(rest, &headers, root).await,
+                        static_files::serve_v2(rest, &headers, v2_asset_root.as_deref()).await,
                     )
                 } else if web_enabled && removed_web_route(&path) {
                     Ok::<_, std::convert::Infallible>(StatusCode::NOT_FOUND.into_response())

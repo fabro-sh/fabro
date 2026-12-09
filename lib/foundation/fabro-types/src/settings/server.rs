@@ -88,8 +88,8 @@ pub struct ServerApiSettings {
 pub struct ServerWebSettings {
     pub enabled: bool,
     pub url:     String,
-    /// A built second web UI on disk, served under `/v2/` beside the
-    /// embedded one. Unset serves nothing there.
+    /// A build of the second web UI on disk, served under `/v2/` in place
+    /// of the embedded one. Unset serves the embedded build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_dir:  Option<String>,
 }

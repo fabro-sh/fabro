@@ -8,6 +8,13 @@ use rust_embed::RustEmbed;
 #[exclude = "**/*.map"]
 struct EmbeddedAssets;
 
+/// The second web UI (`apps/fabro-web-v2`), served under `/v2/`.
+#[derive(RustEmbed)]
+#[folder = "assets-v2/"]
+#[exclude = "*.map"]
+#[exclude = "**/*.map"]
+struct EmbeddedV2Assets;
+
 pub struct AssetBytes {
     data:   Cow<'static, [u8]>,
     sha256: [u8; 32],
@@ -41,10 +48,22 @@ impl AsRef<[u8]> for AssetBytes {
 
 #[must_use]
 pub fn get(path: &str) -> Option<AssetBytes> {
-    EmbeddedAssets::get(path).map(|file| AssetBytes {
-        sha256: file.metadata.sha256_hash(),
-        data:   file.data,
-    })
+    EmbeddedAssets::get(path).map(AssetBytes::from)
+}
+
+/// An asset of the embedded `/v2/` web UI, by its path under `/v2/`.
+#[must_use]
+pub fn get_v2(path: &str) -> Option<AssetBytes> {
+    EmbeddedV2Assets::get(path).map(AssetBytes::from)
+}
+
+impl From<rust_embed::EmbeddedFile> for AssetBytes {
+    fn from(file: rust_embed::EmbeddedFile) -> Self {
+        Self {
+            sha256: file.metadata.sha256_hash(),
+            data:   file.data,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -67,12 +86,14 @@ mod tests {
 
     #[test]
     fn embedded_assets_do_not_include_source_maps() {
-        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-        assert!(
-            collect_source_maps(&assets_dir).is_empty(),
-            "expected no source maps under {}",
-            assets_dir.display()
-        );
+        for folder in ["assets", "assets-v2"] {
+            let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(folder);
+            assert!(
+                collect_source_maps(&assets_dir).is_empty(),
+                "expected no source maps under {}",
+                assets_dir.display()
+            );
+        }
     }
 
     fn collect_source_maps(root: &Path) -> Vec<PathBuf> {

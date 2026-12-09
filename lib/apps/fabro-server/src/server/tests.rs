@@ -6520,6 +6520,32 @@ async fn v2_ui_is_served_from_its_directory() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn v2_ui_is_served_from_the_embedded_build_without_v2_dir() {
+    // Skip when `cargo dev spa refresh` has not embedded a v2 build.
+    let Some(embedded_index) = fabro_spa::get_v2("index.html") else {
+        return;
+    };
+    let app = crate::test_support::build_test_router_with_options(
+        test_app_state(),
+        RouterOptions::default(),
+    );
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/v2/runs/abc")
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(bytes.as_ref(), embedded_index.as_ref());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_run_status_returns_status() {
     let state = test_app_state();
