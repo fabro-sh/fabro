@@ -112,8 +112,10 @@ pub fn validate_collected_workflow(
     .map_err(anyhow::Error::new)?;
     let checked = petri_check::check(&request, true).map_err(anyhow::Error::new)?;
     let check = ManifestCheck {
-        graph:       checked.admitted.as_ref().map(run_graph::run_graph),
-        diagnostics: checked.diagnostics,
+        graph:          checked.admitted.as_ref().map(run_graph::run_graph),
+        diagnostics:    checked.diagnostics,
+        // Away from the server there is no host-process policy to apply.
+        host_processes: Vec::new(),
     };
     let working_directory =
         project::resolve_working_directory_from_run(&settings.run, Path::new("/workspace"));

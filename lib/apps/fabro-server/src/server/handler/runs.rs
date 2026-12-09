@@ -1212,7 +1212,7 @@ async fn run_preflight(
             .into_response();
     }
     let (_, ready_providers) = state.resolve_llm_client_with_ready_ids().await;
-    let check = match run_manifest::check_prepared_manifest(
+    let mut check = match run_manifest::check_prepared_manifest(
         &state,
         &prepared,
         vars,
@@ -1226,6 +1226,7 @@ async fn run_preflight(
         }
         Err(err) => return ApiError::bad_request(err.to_string()).into_response(),
     };
+    check.refuse_host_processes(&state.server_settings());
     let response = match run_manifest::run_preflight(&state, &prepared, &check).await {
         Ok((response, _ok)) => response,
         Err(err) => {
@@ -1265,7 +1266,7 @@ async fn validate_run_manifest(
             .into_response();
     }
     let (_, ready_providers) = state.resolve_llm_client_with_ready_ids().await;
-    let check = match run_manifest::check_prepared_manifest(
+    let mut check = match run_manifest::check_prepared_manifest(
         &state,
         &prepared,
         vars,
@@ -1279,6 +1280,7 @@ async fn validate_run_manifest(
         }
         Err(err) => return ApiError::bad_request(err.to_string()).into_response(),
     };
+    check.refuse_host_processes(&state.server_settings());
     (
         StatusCode::OK,
         Json(run_manifest::validate_response(&prepared, &check)),

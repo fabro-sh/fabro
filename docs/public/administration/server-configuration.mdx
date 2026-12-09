@@ -55,6 +55,9 @@ enabled = true
 [server.sandbox.providers.daytona]
 enabled = true
 
+[server.sandbox.host_processes]
+enabled = false
+
 [server.integrations.github]
 app_id = "123456"
 client_id = "Iv1.abc123"
@@ -223,6 +226,32 @@ E2B_API_URL = "https://api.e2b.example"
 | `args` | Arguments passed to the executable | `[]` |
 | `env` | Complete environment for the plugin, apart from `inherit_env` | `{}` |
 | `inherit_env` | Ambient variables forwarded from the server process | `[]` |
+
+### `[server.sandbox.host_processes]` section
+
+Controls whether runs may start processes in their worker, on the server host and outside the
+sandbox. Two features do that: command hooks with `sandbox = false` and `stdio` MCP servers,
+whether a workflow configures them inline or refers to a catalog entry. Those processes run as
+the server's user, beside the server's secrets, whichever sandbox provider the run selects.
+
+Host processes are refused unless the operator enables them. With the setting off, the server
+refuses a run that would start one when the run is created (`422`, naming each hook or server
+and where it came from) and again when its worker launches, so a run created before the setting
+was turned off fails with `LaunchFailed`. Preflight and validation report the same errors. The MCP catalog also refuses to create or update a
+`stdio` entry. Hooks from the server's own `settings.toml` get no exemption.
+
+```toml title="settings.toml"
+[server.sandbox.host_processes]
+enabled = false   # the default; set to true only on a server whose workflow authors you trust
+```
+
+| Key | Description | Default |
+|---|---|---|
+| `enabled` | Allow command hooks with `sandbox = false` and `stdio` MCP servers | `false` |
+
+Sandboxed command hooks (the default), HTTP, prompt, and agent hooks, and `sandbox` and `http`
+MCP servers are not affected. An agent can still install and run a `stdio` MCP server inside its
+sandbox.
 
 ### Removed: `[server.slatedb]`
 

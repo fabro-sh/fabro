@@ -2,6 +2,7 @@ use std::any::{TypeId, type_name};
 
 use fabro_api::types::{
     LogDestination as ApiLogDestination, ObjectStoreSettings as ApiObjectStoreSettings,
+    ServerHostProcessesSettings as ApiServerHostProcessesSettings,
     ServerNamespace as ApiServerNamespace,
     ServerSandboxProviderSettings as ApiServerSandboxProviderSettings,
     ServerSandboxProvidersSettings as ApiServerSandboxProvidersSettings,
@@ -11,8 +12,8 @@ use fabro_config::ServerSettingsBuilder;
 use fabro_types::ServerSettings;
 use fabro_types::settings::ServerNamespace;
 use fabro_types::settings::server::{
-    LogDestination, ObjectStoreSettings, ServerSandboxProviderSettings,
-    ServerSandboxProvidersSettings, ServerSandboxSettings,
+    LogDestination, ObjectStoreSettings, ServerHostProcessesSettings,
+    ServerSandboxProviderSettings, ServerSandboxProvidersSettings, ServerSandboxSettings,
 };
 
 #[test]
@@ -24,6 +25,7 @@ fn server_settings_family_reuses_domain_types() {
     assert_same_type::<ApiServerSandboxSettings, ServerSandboxSettings>();
     assert_same_type::<ApiServerSandboxProvidersSettings, ServerSandboxProvidersSettings>();
     assert_same_type::<ApiServerSandboxProviderSettings, ServerSandboxProviderSettings>();
+    assert_same_type::<ApiServerHostProcessesSettings, ServerHostProcessesSettings>();
 }
 
 #[test]
@@ -51,6 +53,9 @@ allowed_usernames = ["alice"]
 
 [server.sandbox.providers.daytona]
 enabled = false
+
+[server.sandbox.host_processes]
+enabled = true
 
 [server.storage]
 root = "/srv/fabro"
@@ -88,6 +93,7 @@ strategy = "tailscale_funnel"
         json["server"]["sandbox"]["providers"]["daytona"]["enabled"],
         false
     );
+    assert_eq!(json["server"]["sandbox"]["host_processes"]["enabled"], true);
     assert!(
         json["server"].get("ip_allowlist").is_none(),
         "server settings API should not expose removed IP allowlist settings"

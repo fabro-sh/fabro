@@ -460,6 +460,7 @@ export * from './server-artifacts-settings';
 export * from './server-auth-github-settings';
 export * from './server-auth-method';
 export * from './server-auth-settings';
+export * from './server-host-processes-settings';
 export * from './server-integrations-settings';
 export * from './server-listen-settings';
 export * from './server-listen-tcp-settings';

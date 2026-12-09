@@ -61,6 +61,7 @@ use fabro_llm::credentials::CredentialProvider;
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_llm::{ClientOptions, FabroClient};
 use fabro_mcp_store::McpServerStore;
+use fabro_petri::admission::{self, AdmittedGraphs};
 use fabro_petri::controls::{RunControls, SteerError};
 use fabro_petri::projector::Projector;
 use fabro_petri::providers::SandboxProviderConfig;
@@ -94,9 +95,9 @@ use fabro_types::settings::server::{
 use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_projection};
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
-    ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink, QuestionType,
-    RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem,
-    RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    ModelRef, ModelTestMode, PendingReason, PetriAdmission, Principal, PullRequestLink,
+    QuestionType, RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind,
+    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -3554,6 +3555,58 @@ async fn reject_run_if_sandbox_provider_disabled(
     true
 }
 
+/// Reject the run before its worker launches if its admitted graphs would
+/// start a host hook or a `stdio` MCP server while
+/// `[server.sandbox.host_processes]` is disabled, as for a run created
+/// before the setting was turned off. Returns `true` when the run was
+/// rejected.
+async fn reject_run_if_host_processes_disabled(
+    state: &Arc<AppState>,
+    server_settings: &ServerSettings,
+    run_id: RunId,
+    admitted: &PetriAdmission,
+) -> bool {
+    if server_settings.server.sandbox.host_processes.enabled {
+        return false;
+    }
+    match admission::load(&state.store_ref().blobs(), admitted).await {
+        Ok(graphs) => {
+            reject_graphs_if_host_processes_disabled(state, server_settings, run_id, &graphs).await
+        }
+        Err(err) => {
+            let error = format!(
+                "the run's admitted graphs could not be read to check them against \
+                 [server.sandbox.host_processes]: {}",
+                collect_chain(&err).join(": ")
+            );
+            reject_for_host_processes(state, run_id, error).await;
+            true
+        }
+    }
+}
+
+/// [`reject_run_if_host_processes_disabled`] for graphs the caller already
+/// loaded.
+async fn reject_graphs_if_host_processes_disabled(
+    state: &Arc<AppState>,
+    server_settings: &ServerSettings,
+    run_id: RunId,
+    graphs: &AdmittedGraphs,
+) -> bool {
+    let Some(error) =
+        run_manifest::host_process_policy_error(server_settings, &graphs.host_processes())
+    else {
+        return false;
+    };
+    reject_for_host_processes(state, run_id, error).await;
+    true
+}
+
+async fn reject_for_host_processes(state: &Arc<AppState>, run_id: RunId, error: String) {
+    tracing::warn!(run_id = %run_id, error = %error, "Host processes disabled by server policy");
+    persist_run_failure(state, run_id, FailureReason::LaunchFailed, error).await;
+}
+
 /// Record a host failure only while no terminal result is committed. This
 /// also handles a worker wait/launch error racing its durable Petri finish.
 /// The managed run settles on whichever terminal result the store committed.
@@ -4277,13 +4330,21 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
         }
     };
     let agent_fabro_tools_enabled = run_state.spec.settings.run.agent.fabro_tools;
+    let server_settings = state.server_settings();
     if reject_run_if_sandbox_provider_disabled(
         &state,
-        &state.server_settings(),
+        &server_settings,
         run_id,
         &run_state.spec.settings.run,
     )
     .await
+        || reject_run_if_host_processes_disabled(
+            &state,
+            &server_settings,
+            run_id,
+            &run_state.spec.admission,
+        )
+        .await
     {
         return;
     }

@@ -226,6 +226,28 @@ enabled = false
 }
 
 #[test]
+fn server_sandbox_host_processes_need_an_explicit_opt_in() {
+    let resolve = |extra: &str| {
+        ServerSettingsBuilder::from_toml(&format!(
+            "_version = 1\n\n[server.auth]\nmethods = [\"dev-token\"]\n{extra}"
+        ))
+        .expect("server settings should resolve")
+        .server
+        .sandbox
+        .host_processes
+        .enabled
+    };
+
+    assert!(!resolve(""), "absent, host processes are refused");
+    assert!(!resolve(
+        "\n[server.sandbox.providers.local]\nenabled = true\n"
+    ));
+    assert!(resolve(
+        "\n[server.sandbox.host_processes]\nenabled = true\n"
+    ));
+}
+
+#[test]
 fn server_sandbox_accepts_plugin_providers_by_kind() {
     let settings = ServerSettingsBuilder::from_toml(
         r#"
