@@ -6597,18 +6597,10 @@ async fn static_favicon_is_served() {
 }
 
 #[tokio::test]
-async fn v2_ui_is_served_from_its_directory() {
-    let dir = std::env::temp_dir().join(format!("fabro-v2-ui-test-{}", Ulid::new()));
-    let root = dir.join("dist");
-    std::fs::create_dir_all(root.join("assets")).unwrap();
-    std::fs::write(root.join("index.html"), "<p>v2 shell</p>").unwrap();
-    std::fs::write(root.join("assets/app-Ab12Cd34.js"), "console.log('v2')").unwrap();
-    std::fs::write(root.join("assets/app-Ab12Cd34.js.map"), "{}").unwrap();
-    std::fs::write(dir.join("secret.txt"), "outside the v2 root").unwrap();
+async fn v2_ui_is_served_from_the_embedded_build() {
     let app =
         crate::test_support::build_test_router_with_options(test_app_state(), RouterOptions {
             static_asset_root: Some(spa_fixture_root()),
-            v2_asset_root: Some(root),
             ..RouterOptions::default()
         });
     let get = |uri: &str, accept: &str| {
@@ -6619,22 +6611,32 @@ async fn v2_ui_is_served_from_its_directory() {
             .unwrap()
     };
     let body = |response: Response| async move {
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        String::from_utf8(bytes.to_vec()).unwrap()
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
     };
 
     let response = app.clone().oneshot(get("/v2", "text/html")).await.unwrap();
     assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
     assert_eq!(response.headers()["location"], "/v2/");
 
-    let response = app
-        .clone()
-        .oneshot(get("/v2/assets/app-Ab12Cd34.js", "*/*"))
-        .await
-        .unwrap();
+    // Paths that only start with "v2" stay with the main SPA.
+    let response = app.clone().oneshot(get("/v2x", "text/html")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/javascript");
-    assert_eq!(body(response).await, "console.log('v2')");
+
+    // The rest needs a v2 build embedded by `cargo dev spa refresh`.
+    let Some(index) = fabro_spa::get_v2("index.html") else {
+        return;
+    };
+    let index = std::str::from_utf8(index.as_ref()).unwrap().to_owned();
+    let script = index
+        .split("src=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .filter(|src| src.starts_with("/v2/assets/"))
+        .expect("the v2 index.html should load a script from /v2/assets/")
+        .to_owned();
 
     // A browser navigation to any v2 route gets the v2 shell, not the main SPA's.
     let response = app
@@ -6643,36 +6645,20 @@ async fn v2_ui_is_served_from_its_directory() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, "<p>v2 shell</p>");
+    assert_eq!(body(response).await, index.as_bytes());
 
-    let response = app
-        .clone()
-        .oneshot(get("/v2/assets/missing.js", "*/*"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // Source maps are never served, even when the build wrote them.
-    let response = app
-        .clone()
-        .oneshot(get("/v2/assets/app-Ab12Cd34.js.map", "*/*"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    let response = app
-        .clone()
-        .oneshot(get("/v2/../secret.txt", "*/*"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // Paths that only start with "v2" stay with the main SPA.
-    let response = app.oneshot(get("/v2x", "text/html")).await.unwrap();
+    let response = app.clone().oneshot(get(&script, "*/*")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_ne!(body(response).await, "<p>v2 shell</p>");
+    assert_eq!(response.headers()["content-type"], "text/javascript");
 
-    std::fs::remove_dir_all(dir).unwrap();
+    for missing in [
+        "/v2/assets/missing.js".to_owned(),
+        format!("{script}.map"),
+        "/v2/../index.html".to_owned(),
+    ] {
+        let response = app.clone().oneshot(get(&missing, "*/*")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

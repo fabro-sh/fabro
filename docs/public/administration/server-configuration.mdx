@@ -141,7 +141,6 @@ Control the embedded SPA and browser-oriented routes.
 |---|---|---|
 | `enabled` | Serve the embedded SPA, `/auth/*`, and the web-only helper endpoints under `/api/v1` | `true` |
 | `url` | Required single canonical origin for the server. The browser UI and `/auth/*` routes use this origin, and it must be an absolute `http(s)` URL. | `http://localhost:3000` |
-| `v2_dir` | Directory holding a built second web UI, served under `/v2/` beside the embedded one, with its `index.html` for browser navigations that match no file. Unset serves nothing at `/v2/`. | unset |
 
 When `enabled = false`, the server still exposes the machine API and `/health`, but `/`, `/auth/*`, SPA client routes, `/api/v1/auth/me`, and `/api/v1/setup/*` all return `404`.
 

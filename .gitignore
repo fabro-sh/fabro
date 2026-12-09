@@ -6,6 +6,8 @@ apps/fabro-web/dist
 apps/fabro-web/.dist-builds/
 lib/apps/fabro-spa/assets/*
 !lib/apps/fabro-spa/assets/.gitkeep
+lib/apps/fabro-spa/assets-v2/*
+!lib/apps/fabro-spa/assets-v2/.gitkeep
 tmp
 evals/swe-bench/repos/
 evals/swe-bench/results/

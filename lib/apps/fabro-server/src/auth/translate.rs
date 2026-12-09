@@ -623,7 +623,6 @@ methods = ["dev-token"]
             web_enabled:       false,
             github_endpoints:  None,
             static_asset_root: None,
-            v2_asset_root:     None,
             watch_web:         false,
         });
 

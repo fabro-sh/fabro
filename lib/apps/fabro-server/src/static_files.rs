@@ -40,10 +40,10 @@ pub async fn serve(path: &str, headers: &HeaderMap) -> Response {
     serve_with_asset_root(path, headers, None, false).await
 }
 
-/// Serves the second web UI configured by `[server.web].v2_dir`. `path` is
-/// the request path after `/v2`. Files come from `root` on disk; browser
-/// navigations that match no file get its `index.html`, as for the main SPA.
-pub async fn serve_v2(path: &str, headers: &HeaderMap, root: &Path) -> Response {
+/// Serves the embedded second web UI under `/v2/`. `path` is the request
+/// path after `/v2`. Browser navigations that match no file get its
+/// `index.html`, as for the main SPA.
+pub fn serve_v2(path: &str, headers: &HeaderMap) -> Response {
     if path.is_empty() {
         return Redirect::permanent("/v2/").into_response();
     }
@@ -51,12 +51,12 @@ pub async fn serve_v2(path: &str, headers: &HeaderMap, root: &Path) -> Response 
     if is_source_map(&normalized) || normalized.split(['/', '\\']).any(|segment| segment == "..") {
         return (StatusCode::NOT_FOUND, "Static asset not found").into_response();
     }
-    if let Some(bytes) = read_disk_asset_from_root(root, &normalized).await {
-        return asset_response(&normalized, Asset::from_vec(bytes), headers);
+    if let Some(asset) = fabro_spa::get_v2(&normalized) {
+        return asset_response(&normalized, Asset::from_embedded(asset), headers);
     }
     if accepts_html(headers) {
-        if let Some(bytes) = read_disk_asset_from_root(root, "index.html").await {
-            return asset_response("index.html", Asset::from_vec(bytes), headers);
+        if let Some(asset) = fabro_spa::get_v2("index.html") {
+            return asset_response("index.html", Asset::from_embedded(asset), headers);
         }
     }
     (StatusCode::NOT_FOUND, "Static asset not found").into_response()
