@@ -143,32 +143,6 @@ jobs:
           fi
 
       # The rest is rust.yml's Test (Linux) job on the updated lock.
-      # Every Petri run takes its scope through a sandbox-driver plugin
-      # executable that Petri finds on PATH: `sandbox-driver-host` for the
-      # `local` provider, `sandbox-driver-docker` for `docker`. Installed
-      # at the commit the updated Cargo.lock resolves sandbox-driver to, so
-      # the plugins and the in-process driver are one build.
-      - name: Read the sandbox-driver commit Cargo.lock resolves
-        if: steps.update.outputs.changed == 'true'
-        id: sandbox-driver
-        run: |
-          rev="$(cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.name == "sandbox-driver") | .source' | sed 's/.*#//' | sort -u)"
-          [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
-          echo "rev=$rev" >> "$GITHUB_OUTPUT"
-      - name: Restore the sandbox-driver plugin executables
-        if: steps.update.outputs.changed == 'true'
-        id: sandbox-driver-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/bin/sandbox-driver-host
-            ~/.cargo/bin/sandbox-driver-docker
-          key: sandbox-driver-plugins-${{ runner.os }}-${{ steps.sandbox-driver.outputs.rev }}
-      - name: Install the sandbox-driver plugin executables
-        if: steps.update.outputs.changed == 'true' && steps.sandbox-driver-cache.outputs.cache-hit != 'true'
-        env:
-          SANDBOX_DRIVER_REV: ${{ steps.sandbox-driver.outputs.rev }}
-        run: cargo install --locked --git https://github.com/lithoscomputer/sandbox-driver --rev "$SANDBOX_DRIVER_REV" sandbox-driver-host sandbox-driver-docker
       # The images the suite's Docker tests run; see rust.yml.
       - name: Pull the images the Docker tests run
         if: steps.update.outputs.changed == 'true'
