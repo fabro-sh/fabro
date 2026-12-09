@@ -304,6 +304,13 @@
         "icon": "clock-rotate-left",
         "groups": [
           {
+            "group": "December 2026",
+            "icon": "clock-rotate-left",
+            "pages": [
+              "changelog/2026-12-09"
+            ]
+          },
+          {
             "group": "September 2026",
             "icon": "clock-rotate-left",
             "pages": [

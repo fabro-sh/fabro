@@ -76,8 +76,8 @@ use super::{
     AppState, RunAnswerTransport, RunExecutionMode, clear_live_run_state, run_records,
     stream_follower,
 };
-use crate::petri_check;
 use crate::run_compiler::{AdmittedRun, PreparedRun, RunCompilerError};
+use crate::{petri_check, run_manifest};
 
 /// The runtime Petri gets, at create and at execution: the server's run
 /// defaults and environment catalog as the settings layer, the MCP
@@ -323,6 +323,19 @@ pub(crate) async fn admit(
             "Petri's check admitted no graph and raised no error",
         ))
     })?;
+    // What the worker would start on the host is checked on the graphs it
+    // runs, wherever the hook or server came from.
+    let refused = run_manifest::host_process_diagnostics(
+        &state.server_settings(),
+        &admitted.host_processes(),
+    );
+    if !refused.is_empty() {
+        return Err(RunCompilerError::Workflow(
+            WorkflowError::ValidationFailed {
+                diagnostics: refused,
+            },
+        ));
+    }
     let admission = admission::persist(&state.store_ref().blobs(), &admitted)
         .await
         .map_err(|err| {
@@ -407,6 +420,11 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
             return;
         }
     };
+    if super::reject_graphs_if_host_processes_disabled(&state, &server_settings, run_id, &graphs)
+        .await
+    {
+        return;
+    }
     let execution = match mode {
         RunExecutionMode::Start => Execution::Start(graphs),
         RunExecutionMode::Resume => Execution::Resume(graphs),

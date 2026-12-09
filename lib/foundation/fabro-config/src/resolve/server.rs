@@ -6,10 +6,10 @@ use fabro_types::settings::server::{
     GithubIntegrationSettings, GithubIntegrationStrategy, IntegrationWebhooksSettings,
     ObjectStoreProvider, ObjectStoreSettings, SandboxPluginSettings, ServerApiSettings,
     ServerArtifactsSettings, ServerAuthGithubSettings, ServerAuthMethod, ServerAuthSettings,
-    ServerIntegrationsSettings, ServerListenSettings, ServerLoggingSettings, ServerNamespace,
-    ServerSandboxProviderSettings, ServerSandboxProvidersSettings, ServerSandboxSettings,
-    ServerSchedulerSettings, ServerStorageSettings, ServerWebSettings, SlackIntegrationSettings,
-    WebhookStrategy,
+    ServerHostProcessesSettings, ServerIntegrationsSettings, ServerListenSettings,
+    ServerLoggingSettings, ServerNamespace, ServerSandboxProviderSettings,
+    ServerSandboxProvidersSettings, ServerSandboxSettings, ServerSchedulerSettings,
+    ServerStorageSettings, ServerWebSettings, SlackIntegrationSettings, WebhookStrategy,
 };
 use fabro_util::Home;
 
@@ -103,7 +103,13 @@ fn resolve_sandbox(
         });
     }
     ServerSandboxSettings {
-        providers: ServerSandboxProvidersSettings { entries },
+        providers:      ServerSandboxProvidersSettings { entries },
+        host_processes: ServerHostProcessesSettings {
+            enabled: layer
+                .and_then(|sandbox| sandbox.host_processes.as_ref())
+                .and_then(|host_processes| host_processes.enabled)
+                .unwrap_or(false),
+        },
     }
 }
 

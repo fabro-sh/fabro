@@ -140,6 +140,69 @@ async fn preflight_reports_disabled_sandbox_provider() {
     );
 }
 
+/// Preflight and validation answer as run creation would: with host
+/// processes disabled, a host hook is an error diagnostic that names the
+/// setting, and with them enabled the same manifest validates.
+#[tokio::test]
+async fn preflight_and_validate_report_refused_host_processes() {
+    let app = |enabled: bool| {
+        let settings = settings_from_toml(&format!(
+            "_version = 1\n\n[server.sandbox.host_processes]\nenabled = {enabled}\n"
+        ));
+        let state = fabro_server::test_support::TestAppStateBuilder::new()
+            .runtime_settings(settings.server_settings, settings.manifest_run_defaults)
+            .build();
+        fabro_server::test_support::build_test_router(state)
+    };
+    let mut manifest = crate::helpers::minimal_manifest_json(MINIMAL_DOT);
+    manifest["workflows"]["workflow.fabro"]["config"] = serde_json::json!({
+        "path": "workflow.toml",
+        "source": "_version = 1\n\n[[run.hooks]]\nname = \"notify\"\nevent = \"run_start\"\n\
+                   script = \"true\"\nsandbox = false\n"
+    });
+    let post = |app: axum::Router, path: &'static str| {
+        let manifest = manifest.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri(api(path))
+                .header("content-type", "application/json")
+                .body(Body::from(manifest.to_string()))
+                .expect("manifest request should build");
+            response_json(app.oneshot(request).await.unwrap(), StatusCode::OK, path).await
+        }
+    };
+    let refusal = |body: &serde_json::Value| {
+        body["workflow"]["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|diagnostic| diagnostic["rule"] == "host_processes_disabled")
+            .map(|diagnostic| {
+                diagnostic["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+    };
+
+    let disabled = app(false);
+    for path in ["/validate", "/preflight"] {
+        let body = post(disabled.clone(), path).await;
+        assert_eq!(body["ok"], false, "{path}: {body}");
+        let message = refusal(&body).unwrap_or_else(|| panic!("{path}: {body}"));
+        assert!(
+            message.contains("command hook `notify`")
+                && message.contains("`[server.sandbox.host_processes] enabled = true`"),
+            "{path}: {message}"
+        );
+    }
+
+    let body = post(app(true), "/validate").await;
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(refusal(&body), None, "{body}");
+}
+
 #[tokio::test]
 async fn run_responses_include_ask_fabro_affordance() {
     let workspace = tempfile::tempdir().expect("run target workspace should be created");

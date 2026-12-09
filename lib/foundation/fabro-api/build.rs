@@ -273,6 +273,11 @@ fn main() {
             &[],
         ),
         (
+            "ServerHostProcessesSettings",
+            "fabro_types::settings::server::ServerHostProcessesSettings",
+            &[],
+        ),
+        (
             "ServerSandboxProvidersSettings",
             "fabro_types::settings::server::ServerSandboxProvidersSettings",
             &[],

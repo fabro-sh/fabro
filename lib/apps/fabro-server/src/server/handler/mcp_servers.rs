@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use fabro_mcp_store::McpServerStoreError;
+use fabro_types::settings::McpTransport;
 use fabro_types::{
     McpServerDefinition, McpServerDraft, McpServerId, McpServerReplace, McpServerView,
 };
@@ -61,6 +62,7 @@ async fn create_mcp_server(
     // should reject credential-looking literal values in env/header fields and
     // point the user at `{{ secrets.NAME }}` is undecided. Until then literals
     // are accepted verbatim and secret references are stored as written.
+    reject_stdio_unless_host_processes_enabled(&state, &draft.transport)?;
     let definition = state.mcp_server_store().create(draft).await?;
     state.refresh_manifest_run_settings_from_catalogs();
     Ok(mcp_server_with_etag_response(
@@ -92,6 +94,7 @@ async fn replace_mcp_server(
     let expected = parse_required_if_match(&headers, "mcp server", &id)?;
     // TODO(mcp): credential-literal validation — warn vs hard-reject still open.
     // See `create_mcp_server`; validation stays structural here too.
+    reject_stdio_unless_host_processes_enabled(&state, &replacement.transport)?;
     let definition = state
         .mcp_server_store()
         .replace(&id, &expected, replacement)
@@ -111,6 +114,32 @@ async fn delete_mcp_server(
     state.mcp_server_store().delete(&id, &expected).await?;
     state.refresh_manifest_run_settings_from_catalogs();
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// A `stdio` entry starts in the worker of every run that uses it, on the
+/// server host and outside the sandbox, so the catalog takes one only while
+/// `[server.sandbox.host_processes]` is enabled.
+fn reject_stdio_unless_host_processes_enabled(
+    state: &AppState,
+    transport: &McpTransport,
+) -> Result<(), ApiError> {
+    if matches!(transport, McpTransport::Stdio { .. })
+        && !state
+            .server_settings()
+            .server
+            .sandbox
+            .host_processes
+            .enabled
+    {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "stdio MCP servers run in the run's worker on the server host, outside the sandbox, \
+             and host processes are disabled; set `[server.sandbox.host_processes] enabled = \
+             true` in the server's settings.toml to allow them, or use a `sandbox` or `http` \
+             server",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_path_id(id: String) -> Result<McpServerId, ApiError> {

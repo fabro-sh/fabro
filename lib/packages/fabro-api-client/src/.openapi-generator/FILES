@@ -490,6 +490,7 @@ models/server-artifacts-settings.ts
 models/server-auth-github-settings.ts
 models/server-auth-method.ts
 models/server-auth-settings.ts
+models/server-host-processes-settings.ts
 models/server-integrations-settings.ts
 models/server-listen-settings.ts
 models/server-listen-tcp-settings.ts

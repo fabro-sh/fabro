@@ -33,6 +33,11 @@ check = true
 enabled = true
 url = "http://localhost:3000"
 
+# Host hooks (`sandbox = false`) and `stdio` MCP servers run in the run's
+# worker beside the server's secrets, so they need an explicit opt-in.
+[server.sandbox.host_processes]
+enabled = false
+
 [server.scheduler]
 max_concurrent_runs = 5
 

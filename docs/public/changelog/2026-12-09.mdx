@@ -1,0 +1,39 @@
+---
+title: "Host hooks and stdio MCP servers need an opt-in"
+date: "2026-12-09"
+---
+
+<Warning>
+**Breaking: host processes are disabled by default.** Command hooks with
+`sandbox = false` and `stdio` MCP servers run in the run's worker, on the
+server host and outside the sandbox, beside the server's secrets. A server now
+refuses them unless its `settings.toml` enables them:
+
+```toml
+[server.sandbox.host_processes]
+enabled = true
+```
+
+After upgrading, a run that uses a host hook or a stdio server, from
+`workflow.toml`, `.fabro/project.toml`, the server's `[run]` defaults, or the
+MCP catalog, is refused at creation with a `422` that names each one, and preflight and
+validation report the same errors. A run
+created before the upgrade fails at launch with `LaunchFailed`, including a
+resume after a restart. `POST` and `PUT /api/v1/mcp-servers` refuse `stdio`
+entries; entries stored earlier still appear in the catalog, and runs that use
+them are refused.
+</Warning>
+
+## Migrating
+
+- For a notification or CI hook, drop `sandbox = false` so it runs in the
+  sandbox, or call the endpoint with an HTTP hook.
+- For a stdio MCP server, let the agent install and run it inside its
+  sandbox, use `type = "sandbox"` for a server that speaks HTTP or SSE, or
+  use `type = "http"` for a hosted server.
+- On a single-user server where the workflow authors are the operator, set
+  `[server.sandbox.host_processes] enabled = true` to keep the old behavior.
+
+Sandboxed command hooks, HTTP, prompt, and agent hooks, and `sandbox` and
+`http` MCP servers are unaffected. See
+[Server configuration](/administration/server-configuration#serversandboxhost_processes-section).

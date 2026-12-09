@@ -235,7 +235,11 @@ Standalone `fabro exec` has no server vault, so a `{{ secrets.* }}` reference fa
 
 ### Stdio
 
-The most common transport. Fabro spawns a child process on the host and communicates over stdin/stdout:
+Fabro spawns a child process in the run's worker, on the server host, and communicates over stdin/stdout:
+
+<Warning>
+A stdio server runs outside the sandbox, as the server's user and with the worker's environment. The server refuses runs that use one, and refuses to store one in its MCP catalog, unless its operator sets `[server.sandbox.host_processes] enabled = true` in the server's `settings.toml`; see [Server configuration](/administration/server-configuration#serversandboxhost_processes-section). Without it, let the agent install and run the server inside its sandbox, use [`type = "sandbox"`](#sandbox) for a server that speaks HTTP or SSE, or use [`type = "http"`](#http) for a hosted one.
+</Warning>
 
 ```toml
 [run.agent.mcps.filesystem]

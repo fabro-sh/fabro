@@ -13,6 +13,7 @@ use tower::ServiceExt;
 
 use crate::helpers::{
     MINIMAL_DOT, checked_response, minimal_manifest_json, response_json, response_status,
+    settings_from_toml,
 };
 
 fn mcp_server_body(id: &str, display_name: &str) -> Value {
@@ -49,15 +50,31 @@ fn replacement_body(display_name: &str) -> Value {
 }
 
 fn mcp_server_app() -> (axum::Router, tempfile::TempDir, PathBuf) {
+    mcp_server_app_with_host_processes(false)
+}
+
+fn mcp_server_app_with_host_processes(enabled: bool) -> (axum::Router, tempfile::TempDir, PathBuf) {
     let temp_dir = tempfile::tempdir().expect("mcp server test tempdir should be created");
     let active_config_path = temp_dir.path().join("settings.toml");
     let vault_path = temp_dir.path().join("secrets.json");
     let db_path = temp_dir.path().join("db").join("fabro.sqlite3");
+    let settings = settings_from_toml(&format!(
+        "_version = 1\n\n[server.sandbox.host_processes]\nenabled = {enabled}\n"
+    ));
     let state = TestAppStateBuilder::new()
+        .runtime_settings(settings.server_settings, settings.manifest_run_defaults)
         .active_config_path(active_config_path)
         .vault_path(vault_path)
         .build();
     (build_test_router(state), temp_dir, db_path)
+}
+
+fn stdio_transport() -> Value {
+    json!({
+        "type": "stdio",
+        "command": ["files-mcp"],
+        "env": {}
+    })
 }
 
 fn json_request(method: Method, path: &str, body: &Value) -> Request<Body> {
@@ -485,8 +502,85 @@ async fn empty_mcp_server_name_is_unprocessable() {
 }
 
 #[tokio::test]
+async fn stdio_entries_are_refused_while_host_processes_are_disabled() {
+    let (app, _temp_dir, db_path) = mcp_server_app();
+    let mut body = mcp_server_body("files", "Files");
+    body["transport"] = stdio_transport();
+
+    let response = app
+        .clone()
+        .oneshot(json_request(Method::POST, "/mcp-servers", &body))
+        .await
+        .expect("stdio mcp server create should respond");
+    let refused = response_json(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "POST /api/v1/mcp-servers stdio",
+    )
+    .await;
+    assert!(
+        refused["errors"][0]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("[server.sandbox.host_processes] enabled")),
+        "the refusal names the setting: {refused}"
+    );
+    assert!(persisted_mcp_server(&db_path, "files").await.is_none());
+
+    // An existing entry cannot be switched to stdio either.
+    let created = create_mcp_server(&app, "sentry", "Sentry").await;
+    let mut replacement = replacement_body("Sentry");
+    replacement["transport"] = stdio_transport();
+    let response = app
+        .oneshot(request_with_if_match(
+            Method::PUT,
+            "/mcp-servers/sentry",
+            revision_from(&created),
+            Some(replacement),
+        ))
+        .await
+        .expect("stdio mcp server replace should respond");
+    response_status(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "PUT /api/v1/mcp-servers/sentry stdio",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stdio_entries_are_accepted_while_host_processes_are_enabled() {
+    let (app, _temp_dir, _mcp_dir) = mcp_server_app_with_host_processes(true);
+    let mut body = mcp_server_body("files", "Files");
+    body["transport"] = stdio_transport();
+    let response = app
+        .clone()
+        .oneshot(json_request(Method::POST, "/mcp-servers", &body))
+        .await
+        .expect("stdio mcp server create should respond");
+    let created = response_json(response, StatusCode::CREATED, "POST /api/v1/mcp-servers").await;
+
+    let mut replacement = replacement_body("Files v2");
+    replacement["transport"] = stdio_transport();
+    let response = app
+        .oneshot(request_with_if_match(
+            Method::PUT,
+            "/mcp-servers/files",
+            revision_from(&created),
+            Some(replacement),
+        ))
+        .await
+        .expect("stdio mcp server replace should respond");
+    response_status(
+        response,
+        StatusCode::OK,
+        "PUT /api/v1/mcp-servers/files stdio",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn empty_transport_command_is_unprocessable() {
-    let (app, _temp_dir, _mcp_dir) = mcp_server_app();
+    let (app, _temp_dir, _mcp_dir) = mcp_server_app_with_host_processes(true);
     let mut body = mcp_server_body("local", "Local");
     body["transport"] = json!({
         "type": "stdio",
