@@ -26,12 +26,13 @@ function render(page: ReactNode) {
 	);
 }
 
-// The data loads before the app: the pages read it as they render, so
-// app.tsx is imported only once it is in place.
+// The data loads before the app renders, since the pages read it as they
+// render. app.tsx loads alongside it: no module reads the data as it loads.
 async function boot() {
+	const app = import("./app.tsx");
 	try {
 		await loadLiveData();
-		const { App } = await import("./app.tsx");
+		const { App } = await app;
 		render(<App />);
 	} catch (error) {
 		if (error instanceof Unauthorized) {
