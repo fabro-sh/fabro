@@ -9,6 +9,7 @@ import type {
 	RunOutput,
 	RunOutputArtifact,
 	RunPerson,
+	RunPhase,
 	RunSize,
 	RunStep,
 	RunTimelineEvent,
@@ -40,6 +41,8 @@ export interface Run extends RunHeader {
 	readonly goal: string;
 	/** the API's lifecycle status kind, such as "running" or "failed" */
 	readonly lifecycle: string;
+	/** the run's phase, read from its lifecycle */
+	readonly phase: RunPhase;
 	/** why a finished run ended, such as "cancelled" */
 	readonly reason?: string;
 	/** the question the run waits on, if any */
@@ -676,6 +679,13 @@ function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
 		archived: run.lifecycle.archived,
 		goal: run.goal,
 		lifecycle: kind,
+		phase: unsuccessfulKinds.has(kind)
+			? "failed"
+			: kind === "succeeded"
+				? "complete"
+				: kind === "blocked" || run.current_question
+					? "blocked"
+					: "running",
 		...(run.lifecycle.status.reason
 			? { reason: run.lifecycle.status.reason }
 			: {}),
