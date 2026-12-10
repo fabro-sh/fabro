@@ -24,6 +24,9 @@ import type { AutomationRef } from './automation-ref';
 import type { DiffSummary } from './diff-summary';
 // May contain unused imports in some cases
 // @ts-ignore
+import type { InterviewQuestionRecord } from './interview-question-record';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { Principal } from './principal';
 // May contain unused imports in some cases
 // @ts-ignore
@@ -43,9 +46,6 @@ import type { RunModel } from './run-model';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { RunOrigin } from './run-origin';
-// May contain unused imports in some cases
-// @ts-ignore
-import type { RunQuestion } from './run-question';
 // May contain unused imports in some cases
 // @ts-ignore
 import type { RunSandbox } from './run-sandbox';
@@ -100,7 +100,7 @@ export interface Run {
     'ask_fabro': AskFabro;
     'diff': DiffSummary | null;
     'pull_request': PullRequestLink | null;
-    'current_question': RunQuestion | null;
+    'current_question': InterviewQuestionRecord | null;
     /**
      * Run ID that superseded this run via rewind, if any.
      */

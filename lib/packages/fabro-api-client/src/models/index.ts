@@ -393,7 +393,6 @@ export * from './run-origin';
 export * from './run-pair-status-response';
 export * from './run-projection';
 export * from './run-provenance';
-export * from './run-question';
 export * from './run-reference';
 export * from './run-runnable-source';
 export * from './run-sandbox';

@@ -422,7 +422,6 @@ models/run-origin.ts
 models/run-pair-status-response.ts
 models/run-projection.ts
 models/run-provenance.ts
-models/run-question.ts
 models/run-reference.ts
 models/run-runnable-source.ts
 models/run-sandbox-failure.ts
