@@ -86,12 +86,13 @@ export function useRunDetail(run: Run): {
 }
 
 /**
- * A run's changed files. /files reads the run's sandbox, which takes seconds
- * and can be gone for older runs, so it loads once per page load.
+ * A run's changed files, once `enabled`. /files reads the run's sandbox,
+ * which takes seconds and can be gone for older runs, so it loads only for
+ * the view that shows the files, and once per page load.
  */
-export function useRunFiles(runId: string) {
+export function useRunFiles(runId: string, enabled: boolean) {
 	return useSwr<readonly DiffFile[]>(
-		`/runs/${runId}/files`,
+		enabled ? `/runs/${runId}/files` : null,
 		async (path: string) =>
 			toDiffFiles((await json<{ data: ApiFile[] }>(path)).data),
 		immutableOptions,

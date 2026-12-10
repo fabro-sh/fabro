@@ -61,8 +61,9 @@ type Tab = "Steps" | "Graph" | "Changes" | "Timeline";
  * renamable title, its phase and facts, and Retry or Cancel; the open
  * question, when the run waits on one; then Steps, Graph, Changes, and
  * Timeline, each at its own URL. #/runs/:id/steps/:stepId opens one step.
- * The letterhead draws from the run's summary; the tabs wait on its stages,
- * graph, and files, which load when the page opens.
+ * The letterhead draws from the run's summary; the tabs wait on its stages
+ * and graph, which load when the page opens, and Changes on its files, which
+ * load when that tab opens.
  */
 export function RunPage({ run }: RunPageProps): ReactNode {
 	const tabs: HashTabs<Tab> = {
@@ -74,7 +75,10 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 	const openStepId = hash.match(/^#\/runs\/[^/]+\/steps\/([^/?]+)/)?.[1];
 	const { summary } = run;
 	const detail = useRunDetail(run);
-	const files = useRunFiles(run.id);
+	// Once Changes has opened, the files stay loaded for the badge.
+	const [changesOpened, setChangesOpened] = useState(tab === "Changes");
+	if (tab === "Changes" && !changesOpened) setChangesOpened(true);
+	const files = useRunFiles(run.id, changesOpened);
 	const parsed = useMemo(() => parseDiffFiles(files.data ?? []), [files.data]);
 	const { additions, deletions } = diffStats(parsed);
 
