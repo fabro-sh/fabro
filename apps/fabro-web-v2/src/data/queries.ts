@@ -57,17 +57,22 @@ export function useRunStages(runId: string) {
 	);
 }
 
+/** A run's graph as written. */
+export function useRunGraph(runId: string) {
+	return useSwr(
+		`/runs/${runId}/graph/source`,
+		() => fetchGraph(runId),
+		immutableOptions,
+	);
+}
+
 /** A run's steps, graph, and timeline: its stages, their output, and its graph. */
 export function useRunDetail(run: Run): {
 	readonly data: RunDetail | undefined;
 	readonly error: unknown;
 } {
 	const stages = useRunStages(run.id);
-	const graph = useSwr(
-		`/runs/${run.id}/graph/source`,
-		() => fetchGraph(run.id),
-		immutableOptions,
-	);
+	const graph = useRunGraph(run.id);
 	const stageData = stages.data;
 	const outputs = useSwr(
 		stageData
@@ -110,11 +115,7 @@ export function useWorkflowDefinition(workflow: FabroWorkflow): {
 		(path: string) => json<ApiSettings>(path),
 		immutableOptions,
 	);
-	const graph = useSwr(
-		`/runs/${runId}/graph/source`,
-		() => fetchGraph(runId),
-		immutableOptions,
-	);
+	const graph = useRunGraph(runId);
 	const data = useMemo(
 		() =>
 			settings.data && graph.data

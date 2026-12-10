@@ -10,14 +10,16 @@ import { cn } from "@lithos/ui/utils";
 import { Play } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Run, Viewer } from "#data/live.ts";
-import { useServerName } from "#data/queries.ts";
+import { stepName } from "#data/live.ts";
+import { useRunGraph, useRunStages, useServerName } from "#data/queries.ts";
 import { QuestionForm } from "#runs/question-form.tsx";
 import { RunControls, runStamp } from "#runs/run-controls.tsx";
 
 /**
  * Home (#/ and #/home): what on this server needs a person, then what is
  * running, then what finished last. A question is answered and a failed run
- * retried right in its row.
+ * retried right in its row. Running and failed runs name their step once
+ * their stages load.
  */
 export function HomePage({ runs, viewer }: HomePageProps): ReactNode {
 	const serverName = useServerName();
@@ -69,15 +71,7 @@ export function HomePage({ runs, viewer }: HomePageProps): ReactNode {
 										<QuestionForm run={run} question={run.question} compact />
 									</div>
 								)}
-								{!run.question && (
-									<p
-										className={cn(mono, "truncate pl-7 text-muted-foreground")}
-									>
-										{run.lifecycle === "dead"
-											? "The run stopped responding."
-											: "The run failed."}
-									</p>
-								)}
+								{!run.question && <FailedStepLine run={run} />}
 							</li>
 						))}
 					</ItemList>
@@ -93,7 +87,7 @@ export function HomePage({ runs, viewer }: HomePageProps): ReactNode {
 					<ItemList>
 						{active.map((run) => (
 							<li key={run.id} className="px-4 py-3">
-								<RunLine run={run} />
+								<RunningRunLine run={run} />
 							</li>
 						))}
 					</ItemList>
@@ -112,6 +106,45 @@ export function HomePage({ runs, viewer }: HomePageProps): ReactNode {
 				</Ledger>
 			)}
 		</div>
+	);
+}
+
+/** Stage statuses of the step a run is on. */
+const openStatuses: ReadonlySet<string> = new Set(["running", "retrying"]);
+/** Stage statuses of the step a failed run stopped on, open ones included. */
+const stoppedStatuses: ReadonlySet<string> = new Set([
+	...openStatuses,
+	"failed",
+	"cancelled",
+]);
+
+/** The name of the run's last step in one of `statuses`, once its stages and graph load. */
+function useStepName(
+	run: Run,
+	statuses: ReadonlySet<string>,
+): string | undefined {
+	const stages = useRunStages(run.id).data;
+	const graph = useRunGraph(run.id).data;
+	const stage = stages?.findLast((s) => statuses.has(s.status));
+	return stage && graph ? stepName(graph, stage.node_id) : undefined;
+}
+
+/** A running run's line, naming the step it is on. */
+function RunningRunLine({ run }: { readonly run: Run }): ReactNode {
+	return <RunLine run={run} step={useStepName(run, openStatuses)} />;
+}
+
+/** Where a failed run stopped. */
+function FailedStepLine({ run }: { readonly run: Run }): ReactNode {
+	const step = useStepName(run, stoppedStatuses);
+	return (
+		<p className={cn(mono, "truncate pl-7 text-muted-foreground")}>
+			{step
+				? `${step} failed.`
+				: run.lifecycle === "dead"
+					? "The run stopped responding."
+					: "The run failed."}
+		</p>
 	);
 }
 

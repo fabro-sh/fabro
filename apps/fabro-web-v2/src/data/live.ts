@@ -637,6 +637,11 @@ export function toRun(run: ApiRun, viewer: Viewer): Run {
 	};
 }
 
+/** A step's name: its node's label in the graph, or its id title-cased. */
+export function stepName(graph: DotGraph, nodeId: string): string {
+	return graph.nodes.get(nodeId)?.attrs.label ?? titleCase(nodeId);
+}
+
 /** Why a failed run stopped, when no failed step says so. */
 function stoppedLine(run: Run): string {
 	return run.lifecycle === "dead"
@@ -730,7 +735,6 @@ export function toRunDetail(
 		.filter((stage) => stage.handler !== "start" && stage.handler !== "exit")
 		.map((stage) => {
 			const status = stepStatus(stage, kind);
-			const node = graph.nodes.get(stage.node_id);
 			return {
 				id: stage.id,
 				kind:
@@ -739,7 +743,7 @@ export function toRunDetail(
 						: status === "blocked"
 							? "minor"
 							: "event",
-				title: node?.attrs.label ?? titleCase(stage.node_id),
+				title: stepName(graph, stage.node_id),
 				description:
 					status === "failed"
 						? "This step failed and the run stopped."
