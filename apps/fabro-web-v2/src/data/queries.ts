@@ -1,7 +1,8 @@
-import type { DiffFile, RunDetail } from "@lithos/ui/run-model";
+import type { DiffFile, RunDetail, RunOutput } from "@lithos/ui/run-model";
 import type {
 	PaginatedRunFileList,
 	PaginatedRunStageList,
+	PullRequestResponse,
 	SystemInfoResponse,
 	WorkflowSettings,
 } from "@qltysh/fabro-api-client";
@@ -127,4 +128,20 @@ export function useWorkflowDefinition(workflow: FabroWorkflow): {
 		[workflow, settings.data, graph.data],
 	);
 	return { data, error: settings.error ?? graph.error };
+}
+
+/**
+ * A run's output with its pull request's state. The /runs summary links a
+ * pull request without saying whether it merged, so a run that links one
+ * reads it from GitHub through the server, as the main web UI does.
+ */
+export function useRunOutput(run: Run): RunOutput {
+	const { data } = useSwr(
+		run.output.type === "pr" ? `/runs/${run.id}/pull_request` : null,
+		(path: string) => json<PullRequestResponse>(path),
+	);
+	const details = data?.data.details;
+	return run.output.type === "pr" && details?.merged
+		? { ...run.output, state: "merged" }
+		: run.output;
 }

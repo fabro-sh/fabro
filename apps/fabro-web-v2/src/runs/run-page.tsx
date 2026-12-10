@@ -48,7 +48,7 @@ import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { renameRun } from "#data/actions.ts";
 import type { Run } from "#data/live.ts";
-import { useRunDetail, useRunFiles } from "#data/queries.ts";
+import { useRunDetail, useRunFiles, useRunOutput } from "#data/queries.ts";
 import { QuestionForm } from "#runs/question-form.tsx";
 import { RunControls, runStamp } from "#runs/run-controls.tsx";
 
@@ -74,6 +74,7 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 	const hash = useHash();
 	const openStepId = hash.match(/^#\/runs\/[^/]+\/steps\/([^/?]+)/)?.[1];
 	const { summary } = run;
+	const output = useRunOutput(run);
 	const detail = useRunDetail(run);
 	// Once Changes has opened, the files stay loaded for the badge.
 	const [changesOpened, setChangesOpened] = useState(tab === "Changes");
@@ -92,7 +93,7 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 				className="shrink-0"
 				actions={
 					<span className="flex items-center gap-3">
-						<RunOutputChip run={run} size="boxed" />
+						<RunOutputChip run={{ ...run, output }} size="boxed" />
 						<RunControls run={run} />
 						<RunMenu run={run} />
 					</span>
