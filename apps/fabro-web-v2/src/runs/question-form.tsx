@@ -2,10 +2,10 @@ import { Button } from "@lithos/ui/button";
 import { CheckToggle } from "@lithos/ui/check-toggle";
 import { Textarea } from "@lithos/ui/textarea";
 import { cn } from "@lithos/ui/utils";
+import type { SubmitAnswerRequest } from "@qltysh/fabro-api-client";
 import { Check, Send, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
-import type { Answer } from "#data/actions.ts";
 import { answerQuestion } from "#data/actions.ts";
 import type { OpenQuestion, Run } from "#data/live.ts";
 
@@ -25,7 +25,7 @@ export function QuestionForm({
 	const [text, setText] = useState("");
 	const size = compact ? "sm" : "default";
 
-	const answer = (value: Answer) => {
+	const answer = (value: SubmitAnswerRequest) => {
 		setBusy(true);
 		void answerQuestion(run, question, value).finally(() => setBusy(false));
 	};

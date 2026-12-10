@@ -1,11 +1,14 @@
 import type { DiffFile, RunDetail } from "@lithos/ui/run-model";
+import type {
+	PaginatedRunFileList,
+	PaginatedRunStageList,
+	SystemInfoResponse,
+	WorkflowSettings,
+} from "@qltysh/fabro-api-client";
 import { useMemo } from "react";
 import type { SWRConfiguration } from "swr";
 import useSwr from "swr";
 import type {
-	ApiFile,
-	ApiSettings,
-	ApiStage,
 	FabroWorkflow,
 	Run,
 	Viewer,
@@ -43,7 +46,7 @@ export function useRuns(viewer: Viewer) {
 export function useServerName(): string {
 	const { data } = useSwr(
 		"/system/info",
-		(path: string) => json<{ version: string }>(path),
+		(path: string) => json<SystemInfoResponse>(path),
 		immutableOptions,
 	);
 	return data ? `Fabro ${data.version}` : "Fabro";
@@ -53,7 +56,7 @@ export function useServerName(): string {
 export function useRunStages(runId: string) {
 	return useSwr(
 		`/runs/${runId}/stages`,
-		async (path: string) => (await json<{ data: ApiStage[] }>(path)).data,
+		async (path: string) => (await json<PaginatedRunStageList>(path)).data,
 	);
 }
 
@@ -99,7 +102,7 @@ export function useRunFiles(runId: string, enabled: boolean) {
 	return useSwr<readonly DiffFile[]>(
 		enabled ? `/runs/${runId}/files` : null,
 		async (path: string) =>
-			toDiffFiles((await json<{ data: ApiFile[] }>(path)).data),
+			toDiffFiles((await json<PaginatedRunFileList>(path)).data),
 		immutableOptions,
 	);
 }
@@ -112,7 +115,7 @@ export function useWorkflowDefinition(workflow: FabroWorkflow): {
 	const runId = workflow.latestRunId;
 	const settings = useSwr(
 		`/runs/${runId}/settings`,
-		(path: string) => json<ApiSettings>(path),
+		(path: string) => json<WorkflowSettings>(path),
 		immutableOptions,
 	);
 	const graph = useRunGraph(runId);

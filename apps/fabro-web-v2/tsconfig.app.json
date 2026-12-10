@@ -3,7 +3,12 @@
 	"compilerOptions": {
 		"lib": ["esnext", "dom", "dom.iterable"],
 		"jsx": "react-jsx",
-		"types": ["react", "vite/client", "bun"]
+		"types": ["react", "vite/client", "bun"],
+		"paths": {
+			"@qltysh/fabro-api-client": [
+				"../../lib/packages/fabro-api-client/src/models/index.ts"
+			]
+		}
 	},
 	"include": ["src"]
 }

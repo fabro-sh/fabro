@@ -1,4 +1,10 @@
-// biome-ignore-all lint/style/useNamingConvention: request and response shapes mirror fabro-api.yaml's snake_case fields
+import type {
+	Run as ApiRun,
+	RunIntent,
+	RunProjection,
+	SubmitAnswerRequest,
+	UpdateRunRequest,
+} from "@qltysh/fabro-api-client";
 import type { FabroWorkflow, OpenQuestion, Run } from "#data/live.ts";
 
 // What the app's buttons change on the Fabro server, through /api/v1. Each
@@ -43,17 +49,10 @@ async function act(
 	}
 }
 
-/** One answer to an open question, in SubmitAnswerRequest's shapes. */
-export type Answer =
-	| { readonly kind: "yes" | "no" }
-	| { readonly kind: "selected"; readonly option_key: string }
-	| { readonly kind: "multi_selected"; readonly option_keys: readonly string[] }
-	| { readonly kind: "text"; readonly text: string };
-
 export function answerQuestion(
 	run: Run,
 	question: OpenQuestion,
-	answer: Answer,
+	answer: SubmitAnswerRequest,
 ): Promise<void> {
 	return act("answer the question", async () => {
 		await send(
@@ -68,7 +67,7 @@ export function answerQuestion(
 /** Retries a finished run as a new run, and opens it. */
 export function retryRun(run: Run): Promise<void> {
 	return act("retry the run", async () => {
-		const retried = await send<{ id: string }>("POST", `/runs/${run.id}/retry`);
+		const retried = await send<ApiRun>("POST", `/runs/${run.id}/retry`);
 		return `#/runs/${retried.id}`;
 	});
 }
@@ -78,10 +77,7 @@ export function cancelRun(run: Run): Promise<void> {
 	return act("cancel the run", async () => {
 		await send("POST", `/runs/${run.id}/cancel`);
 		for (let i = 0; i < 20; i++) {
-			const now = await send<{ lifecycle: { status: { kind: string } } }>(
-				"GET",
-				`/runs/${run.id}`,
-			);
+			const now = await send<ApiRun>("GET", `/runs/${run.id}`);
 			if (["succeeded", "failed", "dead"].includes(now.lifecycle.status.kind))
 				break;
 			await new Promise((resolve) => setTimeout(resolve, 500));
@@ -92,19 +88,10 @@ export function cancelRun(run: Run): Promise<void> {
 
 export function renameRun(run: Run, title: string): Promise<void> {
 	return act("rename the run", async () => {
-		await send("PATCH", `/runs/${run.id}`, { title });
+		const update: UpdateRunRequest = { title };
+		await send("PATCH", `/runs/${run.id}`, update);
 		return undefined;
 	});
-}
-
-interface RunState {
-	readonly spec: {
-		readonly workflow_version_id: string;
-		readonly target: unknown;
-		readonly settings: {
-			readonly run: { readonly environment: { readonly id: string } };
-		};
-	};
 }
 
 /**
@@ -118,16 +105,19 @@ export function startWorkflow(
 	inputs: Readonly<Record<string, string>>,
 ): Promise<void> {
 	return act("start the run", async () => {
-		const { spec } = await send<RunState>(
+		const { spec } = await send<RunProjection>(
 			"GET",
 			`/runs/${workflow.latestRunId}/state`,
 		);
-		const created = await send<{ id: string }>("POST", "/runs", {
+		if (!spec.workflow_version_id || !spec.target)
+			throw new Error("the newest run records no workflow version or target");
+		const intent: RunIntent = {
 			workflow_version_id: spec.workflow_version_id,
 			target: spec.target,
 			environment_id: spec.settings.run.environment.id,
 			args: { inputs },
-		});
+		};
+		const created = await send<ApiRun>("POST", "/runs", intent);
 		await send("POST", `/runs/${created.id}/start`, {});
 		return `#/runs/${created.id}`;
 	});

@@ -1,10 +1,10 @@
 import { ProductProvider } from "@lithos/ui/housing";
 import { ProductMark } from "@lithos/ui/product-marks";
 import { TooltipProvider } from "@lithos/ui/tooltip";
+import type { AuthMeResponse } from "@qltysh/fabro-api-client";
 import type { ReactNode } from "react";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import type { ApiMe } from "#data/live.ts";
 import { json, toViewer, Unauthorized } from "#data/live.ts";
 import "./index.css";
 
@@ -32,7 +32,7 @@ function render(page: ReactNode) {
 async function boot() {
 	const app = import("./app.tsx");
 	try {
-		const viewer = toViewer(await json<ApiMe>("/auth/me"));
+		const viewer = toViewer(await json<AuthMeResponse>("/auth/me"));
 		const { App } = await app;
 		render(<App viewer={viewer} />);
 	} catch (error) {
