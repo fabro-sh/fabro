@@ -33,7 +33,6 @@ import {
 import type { ReactNode } from "react";
 import { Fragment, useMemo, useState } from "react";
 import type { Run } from "#data/live.ts";
-import { live } from "#data/live.ts";
 
 /* --------------------------------------------------------------------------
  * The Runs index (#/runs).
@@ -62,15 +61,13 @@ const timeWindows: readonly {
 	{ value: "30d", label: "Last 30 days", minutes: 30 * 1440 },
 ];
 
-/** A run resolved once for the list, with its workflow's title. */
+/** A run resolved once for the list, from its summary. */
 export function buildRow(run: Run): RunListRowData {
 	return buildRunListRow({
 		run,
-		summary: run.detail,
+		summary: run.summary,
 		phase: run.phase,
-		workflow:
-			live().workflows.find((w) => w.id === run.detail.workflow)?.title ??
-			run.detail.workflow,
+		workflow: run.workflowTitle,
 	});
 }
 
@@ -95,8 +92,7 @@ function TimeMenu({ value, onChange }: TimeMenuProps): ReactNode {
 
 // --- The page -------------------------------------------------------------
 
-export function RunsPage(): ReactNode {
-	const { runs } = live();
+export function RunsPage({ runs }: RunsPageProps): ReactNode {
 	const archivedCount = runs.filter((run) => run.archived).length;
 	const [query, setQuery] = useState("");
 	const [statusFilter, setStatusFilter] = useState<ReadonlySet<string>>(
@@ -362,6 +358,9 @@ export function RunsPage(): ReactNode {
 	);
 }
 
+interface RunsPageProps {
+	readonly runs: readonly Run[];
+}
 interface TimeMenuProps {
 	readonly value: TimeWindow;
 	readonly onChange: (value: TimeWindow) => void;

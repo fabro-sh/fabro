@@ -4,7 +4,8 @@ import { TooltipProvider } from "@lithos/ui/tooltip";
 import type { ReactNode } from "react";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { loadLiveData, Unauthorized } from "#data/live.ts";
+import type { ApiMe } from "#data/live.ts";
+import { json, toViewer, Unauthorized } from "#data/live.ts";
 import "./index.css";
 
 const element = document.getElementById("root");
@@ -26,14 +27,14 @@ function render(page: ReactNode) {
 	);
 }
 
-// The data loads before the app renders, since the pages read it as they
-// render. app.tsx loads alongside it: no module reads the data as it loads.
+// Boot waits only on who is signed in, which decides between the sign-in
+// page and the app; app.tsx loads meanwhile. Each page then reads its own data.
 async function boot() {
 	const app = import("./app.tsx");
 	try {
-		await loadLiveData();
+		const viewer = toViewer(await json<ApiMe>("/auth/me"));
 		const { App } = await app;
-		render(<App />);
+		render(<App viewer={viewer} />);
 	} catch (error) {
 		if (error instanceof Unauthorized) {
 			const { SignInPage } = await import("#shell/sign-in-page.tsx");

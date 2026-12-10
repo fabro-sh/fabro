@@ -10,17 +10,16 @@ import { FolderGit2, Info, Play } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
 import { startWorkflow } from "#data/actions.ts";
-import type { FabroWorkflow } from "#data/live.ts";
-import { live } from "#data/live.ts";
+import type { FabroWorkflow, WorkflowDefinition } from "#data/live.ts";
+import { useWorkflowDefinition } from "#data/queries.ts";
 import { WorkflowTile } from "#workflows/workflows-page.tsx";
 
 /**
  * START (#/start and #/start/:workflowId): the workflows this server can run
- * beside the selected one's form. Its inputs start at the values most runs
- * used; Start runs it and opens the new run.
+ * beside the selected one's form. Its inputs start at the values its newest
+ * run used; Start runs it and opens the new run.
  */
-export function StartPage({ segment }: StartPageProps): ReactNode {
-	const { workflows } = live();
+export function StartPage({ segment, workflows }: StartPageProps): ReactNode {
 	const workflow =
 		workflows.find((w) => w.id === segment) ?? workflows[0] ?? null;
 	return (
@@ -72,21 +71,31 @@ export function StartPage({ segment }: StartPageProps): ReactNode {
 	);
 }
 
-function StartForm({
-	workflow,
-}: {
-	readonly workflow: FabroWorkflow;
-}): ReactNode {
+/** The selected workflow's form, once its newest run's inputs load. */
+function StartForm({ workflow }: StartFormProps): ReactNode {
+	const definition = useWorkflowDefinition(workflow);
+	return definition.data ? (
+		<StartFields workflow={workflow} definition={definition.data} />
+	) : (
+		<div className="p-10">
+			<EmptyState label={definition.error ? "Could not load" : "Loading"}>
+				{definition.error ? String(definition.error) : undefined}
+			</EmptyState>
+		</div>
+	);
+}
+
+function StartFields({ workflow, definition }: StartFieldsProps): ReactNode {
 	const [values, setValues] = useState<Readonly<Record<string, string>>>(() =>
 		Object.fromEntries(
-			workflow.inputs.map((input) => [input.name, input.value]),
+			definition.inputs.map((input) => [input.name, input.value]),
 		),
 	);
 	const [busy, setBusy] = useState(false);
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
 		setBusy(true);
-		void startWorkflow(workflow.id, values).finally(() => setBusy(false));
+		void startWorkflow(workflow, values).finally(() => setBusy(false));
 	};
 	return (
 		<form onSubmit={submit}>
@@ -109,19 +118,19 @@ function StartForm({
 				</MetaBand>
 			</Letterhead>
 			<div className="mx-auto max-w-3xl space-y-8 px-6 py-8 md:px-10">
-				<p className="text-muted-foreground">{workflow.description}</p>
+				<p className="text-muted-foreground">{definition.description}</p>
 				<Notice icon={Info}>
 					The run uses the workflow definition and repository of this workflow's
 					newest run.
 				</Notice>
 				<fieldset className="space-y-4">
 					<legend className={cn(folioLabel, "mb-3")}>Inputs</legend>
-					{workflow.inputs.length === 0 && (
+					{definition.inputs.length === 0 && (
 						<p className="text-2sm text-muted-foreground">
 							This workflow takes no inputs.
 						</p>
 					)}
-					{workflow.inputs.map((input) => (
+					{definition.inputs.map((input) => (
 						<div key={input.name} className="flex items-center gap-4">
 							<label
 								htmlFor={`input-${input.name}`}
@@ -149,4 +158,12 @@ function StartForm({
 interface StartPageProps {
 	/** the path after #/start */
 	readonly segment: string | null;
+	readonly workflows: readonly FabroWorkflow[];
+}
+interface StartFormProps {
+	readonly workflow: FabroWorkflow;
+}
+interface StartFieldsProps {
+	readonly workflow: FabroWorkflow;
+	readonly definition: WorkflowDefinition;
 }

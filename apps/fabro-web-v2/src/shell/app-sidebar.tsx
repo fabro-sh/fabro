@@ -40,8 +40,8 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { signOut } from "#data/actions.ts";
-import type { Notification } from "#data/live.ts";
-import { live } from "#data/live.ts";
+import type { Notification, Run, Viewer } from "#data/live.ts";
+import { toNotifications } from "#data/live.ts";
 import type { Route } from "#shell/pages.ts";
 import { mainPages, settingsPage, startPage } from "#shell/pages.ts";
 
@@ -60,14 +60,14 @@ const kindMarks: Readonly<
 };
 
 /** The runs the rail lists: every unarchived run, by its rail status. */
-function railRuns(): readonly SidebarRun[] {
-	return live().runs.flatMap((run) =>
+function railRuns(runs: readonly Run[]): readonly SidebarRun[] {
+	return runs.flatMap((run) =>
 		run.status === undefined ? [] : [{ ...run, status: run.status }],
 	);
 }
 
-function Notifications({ side }: NotificationsProps): ReactNode {
-	const items: readonly NotificationItem[] = live().notifications.map(
+function Notifications({ runs, side }: NotificationsProps): ReactNode {
+	const items: readonly NotificationItem[] = toNotifications(runs).map(
 		(item) => ({ ...item, ...kindMarks[item.kind] }),
 	);
 	return (
@@ -80,6 +80,9 @@ function Notifications({ side }: NotificationsProps): ReactNode {
 }
 
 export function AppSidebar({
+	viewer,
+	runs,
+	serverName,
 	route,
 	activeRunId,
 	collapsed,
@@ -87,7 +90,6 @@ export function AppSidebar({
 	onOpenSearch,
 	className,
 }: AppSidebarProps): ReactNode {
-	const { server, viewer } = live();
 	return (
 		<Sidebar
 			collapsed={collapsed}
@@ -96,7 +98,7 @@ export function AppSidebar({
 			<SidebarHeader
 				actions={
 					<>
-						<Notifications side="bottom" />
+						<Notifications runs={runs} side="bottom" />
 						<SidebarCollapseButton onToggle={onToggleCollapsed} />
 					</>
 				}
@@ -117,7 +119,7 @@ export function AppSidebar({
 			{collapsed ? (
 				<SidebarSection>
 					<SidebarCollapseButton onToggle={onToggleCollapsed} />
-					<Notifications side="right" />
+					<Notifications runs={runs} side="right" />
 				</SidebarSection>
 			) : (
 				<SidebarSwitcher
@@ -128,7 +130,7 @@ export function AppSidebar({
 							className="size-5"
 						/>
 					}
-					label={server.name}
+					label={serverName}
 					menuLabel={<span className={cn(folioSm, "block")}>Server</span>}
 				>
 					<DropdownMenuItem asChild>
@@ -171,7 +173,7 @@ export function AppSidebar({
 			{/* Runs by status. More opens the Runs index. */}
 			<SidebarContent className="pb-3">
 				<SidebarRunGroups
-					runs={railRuns()}
+					runs={railRuns(runs)}
 					activeRunId={activeRunId}
 					onMore={() => {
 						window.location.hash = "#/runs";
@@ -202,9 +204,14 @@ export function AppSidebar({
 }
 
 interface NotificationsProps {
+	readonly runs: readonly Run[];
 	readonly side: "bottom" | "right";
 }
 interface AppSidebarProps {
+	readonly viewer: Viewer;
+	/** the runs it lists, none until they load */
+	readonly runs: readonly Run[];
+	readonly serverName: string;
 	readonly route: Route;
 	/** the run open in the page, marked in the rail */
 	readonly activeRunId: string | null;

@@ -1,6 +1,5 @@
 // biome-ignore-all lint/style/useNamingConvention: request and response shapes mirror fabro-api.yaml's snake_case fields
-import type { OpenQuestion, Run } from "#data/live.ts";
-import { live } from "#data/live.ts";
+import type { FabroWorkflow, OpenQuestion, Run } from "#data/live.ts";
 
 // What the app's buttons change on the Fabro server, through /api/v1. Each
 // action reloads the page once the server has the change, so every page reads
@@ -115,15 +114,14 @@ interface RunState {
  * not the repository's current file.
  */
 export function startWorkflow(
-	workflowId: string,
+	workflow: FabroWorkflow,
 	inputs: Readonly<Record<string, string>>,
 ): Promise<void> {
 	return act("start the run", async () => {
-		const newest = live().runs.find(
-			(run) => run.detail.workflow === workflowId,
+		const { spec } = await send<RunState>(
+			"GET",
+			`/runs/${workflow.latestRunId}/state`,
 		);
-		if (!newest) throw new Error("this server has no run of the workflow");
-		const { spec } = await send<RunState>("GET", `/runs/${newest.id}/state`);
 		const created = await send<{ id: string }>("POST", "/runs", {
 			workflow_version_id: spec.workflow_version_id,
 			target: spec.target,

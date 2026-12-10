@@ -21,8 +21,8 @@ import { cn } from "@lithos/ui/utils";
 import { FileCode2, FolderGit2, Play } from "lucide-react";
 import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
-import type { FabroWorkflow } from "#data/live.ts";
-import { live } from "#data/live.ts";
+import type { FabroWorkflow, Run } from "#data/live.ts";
+import { useWorkflowDefinition } from "#data/queries.ts";
 import { buildRow } from "#runs/runs-page.tsx";
 import { WorkflowTile } from "#workflows/workflows-page.tsx";
 
@@ -37,8 +37,9 @@ const columns = runListColumns.filter(
 /**
  * A workflow's page (#/workflows/:id and #/workflows/:id/runs): its graph as
  * written, its inputs and figures, and its runs. Start opens START on it.
+ * Its description, graph, and inputs are its newest run's, read on opening.
  */
-export function WorkflowPage({ workflow }: WorkflowPageProps): ReactNode {
+export function WorkflowPage({ workflow, runs }: WorkflowPageProps): ReactNode {
 	const tabs: HashTabs<Tab> = {
 		base: `#/workflows/${workflow.id}`,
 		tabs: ["Overview", "Runs"],
@@ -46,14 +47,13 @@ export function WorkflowPage({ workflow }: WorkflowPageProps): ReactNode {
 	const tab = useHashTab(tabs);
 	const [sortKey, setSortKey] = useState<RunListSortKey>("recency");
 	const [sortDir, setSortDir] = useState<RunListSortDir>("asc");
+	const definition = useWorkflowDefinition(workflow);
 	const rows = useMemo(
 		() =>
-			live()
-				.runs.filter(
-					(run) => !run.archived && run.detail.workflow === workflow.id,
-				)
+			runs
+				.filter((run) => !run.archived && run.summary.workflow === workflow.id)
 				.map(buildRow),
-		[workflow.id],
+		[runs, workflow.id],
 	);
 	const sorted = [...rows].sort((a, b) =>
 		compareRunListRows(a, b, sortKey, sortDir),
@@ -95,25 +95,36 @@ export function WorkflowPage({ workflow }: WorkflowPageProps): ReactNode {
 			<div {...tabPanelProps("workflow", tab)} className={cn(gutter, "py-8")}>
 				{tab === "Overview" ? (
 					<div className="space-y-10">
-						<p className="max-w-prose text-muted-foreground">
-							{workflow.description}
-						</p>
-						<div className="h-80 overflow-hidden border-y border-border bg-card">
-							<RunGraph
-								detail={workflow.blueprint}
-								navigator="hover"
-								onOpenStep={() => undefined}
-							/>
-						</div>
+						{!definition.data ? (
+							<EmptyState
+								label={definition.error ? "Could not load" : "Loading"}
+							>
+								{definition.error ? String(definition.error) : undefined}
+							</EmptyState>
+						) : (
+							<>
+								<p className="max-w-prose text-muted-foreground">
+									{definition.data.description}
+								</p>
+								<div className="h-80 overflow-hidden border-y border-border bg-card">
+									<RunGraph
+										detail={definition.data.blueprint}
+										navigator="hover"
+										onOpenStep={() => undefined}
+									/>
+								</div>
+							</>
+						)}
 						<div className="grid gap-10 md:grid-cols-2">
 							<Ledger title="Inputs">
-								{workflow.inputs.length === 0 ? (
+								{!definition.data ? null : definition.data.inputs.length ===
+									0 ? (
 									<p className="text-2sm text-muted-foreground">
 										This workflow takes no inputs.
 									</p>
 								) : (
 									<FactList>
-										{workflow.inputs.map((input) => (
+										{definition.data.inputs.map((input) => (
 											<Fact
 												key={input.name}
 												term={input.name}
@@ -173,4 +184,5 @@ export function WorkflowPage({ workflow }: WorkflowPageProps): ReactNode {
 
 interface WorkflowPageProps {
 	readonly workflow: FabroWorkflow;
+	readonly runs: readonly Run[];
 }
