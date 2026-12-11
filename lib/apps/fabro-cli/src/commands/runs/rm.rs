@@ -78,10 +78,8 @@ async fn resolve_target(
     identifier: &str,
     force: bool,
 ) -> Result<fabro_types::RunId> {
-    if force {
-        if let Ok(run_id) = identifier.parse::<fabro_types::RunId>() {
-            return Ok(run_id);
-        }
+    if force && let Ok(run_id) = identifier.parse::<fabro_types::RunId>() {
+        return Ok(run_id);
     }
     Ok(client.resolve_run(identifier).await?.id)
 }

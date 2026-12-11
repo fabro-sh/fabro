@@ -72,7 +72,7 @@ fn resolve_environment_fields(
         SandboxProviderKind::LOCAL
     };
 
-    let environment = EnvironmentSettings {
+    EnvironmentSettings {
         provider,
         cwd: resolve_cwd(layer.cwd.as_deref(), &format!("{path}.cwd"), errors),
         image: resolve_image(layer.image.as_ref()),
@@ -81,8 +81,7 @@ fn resolve_environment_fields(
         lifecycle: resolve_lifecycle(layer.lifecycle.as_ref()),
         labels: layer.labels.clone().into_inner(),
         env: layer.env.clone().into_inner(),
-    };
-    environment
+    }
 }
 
 fn resolve_cwd(raw: Option<&str>, path: &str, errors: &mut Vec<ResolveError>) -> Option<String> {

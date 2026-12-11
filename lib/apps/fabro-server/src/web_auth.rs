@@ -223,6 +223,8 @@ fn add_oauth_state_cookie(jar: &mut CookieJar, key: &Key, state: &OAuthStateCook
     );
 }
 
+/// Writes a removal cookie only when `jar` already holds the state cookie, so
+/// pass a jar built from the request with `parse_cookie_header`.
 fn remove_oauth_state_cookie(jar: &mut CookieJar, key: &Key, secure: bool) {
     jar.private_mut(key).remove(
         Cookie::build((OAUTH_STATE_COOKIE_NAME, ""))
@@ -537,7 +539,7 @@ async fn callback_github(
                 "/login?error=server_error",
             ),
         };
-        let mut jar = CookieJar::new();
+        let mut jar = parse_cookie_header(&headers);
         remove_oauth_state_cookie(
             &mut jar,
             &session_key,
@@ -775,7 +777,7 @@ async fn callback_github(
 
     info!(login = %session.login, "OAuth login succeeded");
 
-    let mut jar = CookieJar::new();
+    let mut jar = parse_cookie_header(&headers);
     jar.private_mut(&session_key).add(
         Cookie::build((
             SESSION_COOKIE_NAME,
@@ -809,7 +811,9 @@ async fn logout(
     headers: HeaderMap,
 ) -> Response {
     info!("User logged out");
-    let mut jar = CookieJar::new();
+    // `CookieJar::remove` writes a removal cookie only for a cookie the jar
+    // already holds, so the jar must start from the request's cookies.
+    let mut jar = parse_cookie_header(&headers);
     if let Some(key) = state.session_key() {
         if let Some(session) = read_private_session(&headers, &key) {
             auth_slot.replace(auth_context_from_session(&session));
@@ -871,30 +875,30 @@ async fn list_auth_sessions(
     let now = Utc::now();
     let mut sessions = Vec::new();
 
-    if let Some(key) = state.session_key() {
-        if let Some(session) = read_private_session(&headers, &key) {
-            let issued_at = match session_timestamp(session.iat) {
-                Ok(timestamp) => timestamp,
-                Err(err) => return err.into_response(),
-            };
-            let expires_at = match session_timestamp(session.exp) {
-                Ok(timestamp) => timestamp,
-                Err(err) => return err.into_response(),
-            };
-            sessions.push(AuthSession {
-                id: "browser:current".to_string(),
-                kind: "browser",
-                current: true,
-                provider: session_provider(session.auth_method).to_string(),
-                login: session.login,
-                label: "This browser".to_string(),
-                user_agent: None,
-                created_at: issued_at,
-                last_seen_at: issued_at,
-                expires_at,
-                revocable: false,
-            });
-        }
+    if let Some(key) = state.session_key()
+        && let Some(session) = read_private_session(&headers, &key)
+    {
+        let issued_at = match session_timestamp(session.iat) {
+            Ok(timestamp) => timestamp,
+            Err(err) => return err.into_response(),
+        };
+        let expires_at = match session_timestamp(session.exp) {
+            Ok(timestamp) => timestamp,
+            Err(err) => return err.into_response(),
+        };
+        sessions.push(AuthSession {
+            id: "browser:current".to_string(),
+            kind: "browser",
+            current: true,
+            provider: session_provider(session.auth_method).to_string(),
+            login: session.login,
+            label: "This browser".to_string(),
+            user_agent: None,
+            created_at: issued_at,
+            last_seen_at: issued_at,
+            expires_at,
+            revocable: false,
+        });
     }
 
     let cli_sessions = match state
@@ -1215,6 +1219,74 @@ client_id = "github-client-id"
         assert_eq!(body["user"]["idpSubject"], "dev");
     }
 
+    fn removal_cookie(
+        response: &axum::response::Response,
+        name: &str,
+    ) -> Option<cookie::Cookie<'static>> {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| cookie::Cookie::parse(value.to_string()).ok())
+            .find(|cookie| {
+                cookie.name() == name
+                    && cookie.value().is_empty()
+                    && cookie.max_age() == Some(cookie::time::Duration::ZERO)
+            })
+    }
+
+    #[tokio::test]
+    async fn logout_clears_session_cookie() {
+        let key = test_cookie_key();
+        let app = test_auth_router(&key, dev_token_auth_mode());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/login/dev-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "token": DEV_TOKEN }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let response = checked_response!(response, StatusCode::OK).await;
+        let session_cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .expect("session cookie should be set")
+            .to_string();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/logout")
+                    .header(header::COOKIE, &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let response = checked_response!(response, StatusCode::SEE_OTHER).await;
+
+        assert_eq!(
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/login")
+        );
+        let removal = removal_cookie(&response, super::SESSION_COOKIE_NAME)
+            .expect("logout should clear the session cookie");
+        assert_eq!(removal.path(), Some("/"));
+    }
+
     #[tokio::test]
     async fn auth_me_accepts_cli_jwt_with_empty_profile_urls() {
         let app = test_auth_router_with_settings(
@@ -1470,7 +1542,6 @@ client_id = "github-client-id"
                         .expect("api base should parse"),
                 ))),
                 static_asset_root: None,
-                v2_asset_root:     None,
                 watch_web:         false,
             },
         );
@@ -1610,6 +1681,9 @@ client_id = "github-client-id"
                 "/auth/cli/resume?error=access_denied&error_description=Authorization%20denied&state=fabro-test-state"
             )
         );
+        let removal = removal_cookie(&response, super::OAUTH_STATE_COOKIE_NAME)
+            .expect("a failed callback should clear the OAuth state cookie");
+        assert_eq!(removal.path(), Some("/auth"));
     }
 
     #[tokio::test]
@@ -1703,10 +1777,13 @@ client_id = "github-client-id"
             .await
             .unwrap();
 
-        assert_status!(response, StatusCode::SEE_OTHER).await;
+        let response = checked_response!(response, StatusCode::SEE_OTHER).await;
         token.assert_async().await;
         user.assert_async().await;
         emails.assert_async().await;
+        let removal = removal_cookie(&response, super::OAUTH_STATE_COOKIE_NAME)
+            .expect("a completed callback should clear the OAuth state cookie");
+        assert_eq!(removal.path(), Some("/auth"));
     }
 
     #[test]

@@ -38,6 +38,28 @@ pub(crate) fn spa_refresh_root(root: &Path) -> Result<()> {
     )
 }
 
+/// A web app whose production build the server embeds: built in `web_dir`
+/// and mirrored into the `fabro-spa` folder that rust-embed compiles in.
+struct EmbeddedApp {
+    web_dir:   &'static str,
+    asset_dir: &'static str,
+    label:     &'static str,
+}
+
+const EMBEDDED_APPS: [EmbeddedApp; 2] = [
+    EmbeddedApp {
+        web_dir:   "apps/fabro-web",
+        asset_dir: "lib/apps/fabro-spa/assets",
+        label:     "fabro-spa",
+    },
+    // Served under /v2/.
+    EmbeddedApp {
+        web_dir:   "apps/fabro-web-v2",
+        asset_dir: "lib/apps/fabro-spa/assets-v2",
+        label:     "fabro-spa v2",
+    },
+];
+
 #[expect(
     clippy::print_stdout,
     reason = "dev spa refresh command reports progress directly"
@@ -47,21 +69,22 @@ fn spa_refresh_root_with_budgets(
     asset_budget_bytes: u64,
     payload_budget_bytes: u64,
 ) -> Result<()> {
-    let web_dir = root.join("apps/fabro-web");
-    let dist_dir = web_dir.join("dist");
-    let asset_dir = root.join("lib/apps/fabro-spa/assets");
+    for app in &EMBEDDED_APPS {
+        let web_dir = root.join(app.web_dir);
 
-    println!("Running bun run build in apps/fabro-web...");
-    run_bun_build(&web_dir)?;
+        println!("Running bun run build in {}...", app.web_dir);
+        run_bun_build(&web_dir)?;
 
-    refresh_from_dist(
-        root,
-        &dist_dir,
-        &asset_dir,
-        asset_budget_bytes,
-        payload_budget_bytes,
-    )?;
-    println!("Refreshed lib/apps/fabro-spa/assets");
+        refresh_from_dist(
+            root,
+            &web_dir.join("dist"),
+            &root.join(app.asset_dir),
+            app.label,
+            asset_budget_bytes,
+            payload_budget_bytes,
+        )?;
+        println!("Refreshed {}", app.asset_dir);
+    }
 
     Ok(())
 }
@@ -70,12 +93,18 @@ fn refresh_from_dist(
     root: &Path,
     dist_dir: &Path,
     asset_dir: &Path,
+    label: &str,
     asset_budget_bytes: u64,
     payload_budget_bytes: u64,
 ) -> Result<()> {
     let staging = TempDir::new(root, "refresh")?;
     mirror_dist(dist_dir, staging.path())?;
-    check_spa_asset_budgets(staging.path(), asset_budget_bytes, payload_budget_bytes)?;
+    check_spa_asset_budgets(
+        staging.path(),
+        label,
+        asset_budget_bytes,
+        payload_budget_bytes,
+    )?;
     mirror_dist(staging.path(), asset_dir)?;
 
     Ok(())
@@ -100,7 +129,10 @@ pub(super) fn run_bun_build(web_dir: &Path) -> Result<()> {
 
 pub(super) fn mirror_dist(dist_dir: &Path, asset_dir: &Path) -> Result<()> {
     if !dist_dir.is_dir() {
-        bail!("apps/fabro-web/dist is missing; run `bun run build` before mirroring SPA assets");
+        bail!(
+            "{} is missing; run `bun run build` before mirroring SPA assets",
+            dist_dir.display()
+        );
     }
 
     let plan = mirror_plan(dist_dir)?;
@@ -138,7 +170,7 @@ fn mirror_plan(dist_dir: &Path) -> Result<MirrorPlan> {
     let mut files = Vec::new();
 
     for entry in WalkDir::new(dist_dir) {
-        let entry = entry.context("walking apps/fabro-web/dist")?;
+        let entry = entry.with_context(|| format!("walking {}", dist_dir.display()))?;
         let source = entry.path();
         let relative = source
             .strip_prefix(dist_dir)
@@ -400,7 +432,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("apps/fabro-web/dist is missing; run `bun run build`"),
+                .contains("dist is missing; run `bun run build`"),
             "missing dist should explain how to recover: {error:#}"
         );
     }
@@ -419,6 +451,7 @@ mod tests {
             fixture.path(),
             &fixture.path().join("apps/fabro-web/dist"),
             &fixture.path().join("lib/apps/fabro-spa/assets"),
+            "fabro-spa",
             4,
             100,
         )

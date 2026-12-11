@@ -79,10 +79,10 @@ fn normalize_attach_json_progress_event(mut event: Value) -> Value {
     // The `run.created` record carries the whole run spec, whose graph
     // and settings vary with the fixture's socket path and node order;
     // the test does not check it.
-    if event.pointer("/item/record/kind") == Some(&Value::String("run.created".to_string())) {
-        if let Some(spec) = event.pointer_mut("/item/record/spec") {
-            *spec = Value::String("[RUN_SPEC]".to_string());
-        }
+    if event.pointer("/item/record/kind") == Some(&Value::String("run.created".to_string()))
+        && let Some(spec) = event.pointer_mut("/item/record/spec")
+    {
+        *spec = Value::String("[RUN_SPEC]".to_string());
     }
     redact_volatile_fields(&mut event);
     event

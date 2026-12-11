@@ -6,11 +6,11 @@ members = [
     "test/twin/github",
 ]
 default-members = ["lib/apps/fabro-cli"]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
-edition = "2021"
-version = "0.442.0-nightly.0"
+edition = "2024"
+version = "0.444.0-nightly.0"
 license = "MIT"
 
 [workspace.dependencies]

@@ -21,10 +21,10 @@ pub(super) async fn logout_command(args: AuthLogoutArgs, base_ctx: &CommandConte
 
         let mut warnings = Vec::new();
         for (target, entry) in entries {
-            if let AuthEntry::OAuth(entry) = &entry {
-                if let Err(error) = revoke_remote_session(&target, entry).await {
-                    warnings.push(format_warning(&target, &error.to_string()));
-                }
+            if let AuthEntry::OAuth(entry) = &entry
+                && let Err(error) = revoke_remote_session(&target, entry).await
+            {
+                warnings.push(format_warning(&target, &error.to_string()));
             }
             store.remove(&target)?;
         }
@@ -42,10 +42,10 @@ pub(super) async fn logout_command(args: AuthLogoutArgs, base_ctx: &CommandConte
         return Ok(());
     };
 
-    if let AuthEntry::OAuth(entry) = &entry {
-        if let Err(error) = revoke_remote_session(&target, entry).await {
-            fabro_util::printerr!(printer, "{}", format_warning(&target, &error.to_string()));
-        }
+    if let AuthEntry::OAuth(entry) = &entry
+        && let Err(error) = revoke_remote_session(&target, entry).await
+    {
+        fabro_util::printerr!(printer, "{}", format_warning(&target, &error.to_string()));
     }
     store.remove(&target)?;
     fabro_util::printerr!(printer, "Logged out from {}.", target);

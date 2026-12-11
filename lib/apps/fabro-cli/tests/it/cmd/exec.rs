@@ -118,17 +118,17 @@ fn read_http_request(stream: &mut TcpStream) -> Option<String> {
         }
         request.extend_from_slice(&buffer[..read]);
 
-        if body_start_and_len.is_none() {
-            if let Some(header_end) = find_header_end(&request) {
-                body_start_and_len =
-                    Some((header_end + 4, parse_content_length(&request[..header_end])));
-            }
+        if body_start_and_len.is_none()
+            && let Some(header_end) = find_header_end(&request)
+        {
+            body_start_and_len =
+                Some((header_end + 4, parse_content_length(&request[..header_end])));
         }
 
-        if let Some((body_start, body_len)) = body_start_and_len {
-            if request.len() >= body_start + body_len {
-                break;
-            }
+        if let Some((body_start, body_len)) = body_start_and_len
+            && request.len() >= body_start + body_len
+        {
+            break;
         }
     }
 

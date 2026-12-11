@@ -39,11 +39,11 @@ async fn create_secret(
         ))
         .into_response();
     }
-    if secret_type == SecretType::Oauth {
-        if let Err(err) = serde_json::from_str::<OAuthCredential>(&value) {
-            return ApiError::bad_request(format!("invalid oauth credential JSON: {err}"))
-                .into_response();
-        }
+    if secret_type == SecretType::Oauth
+        && let Err(err) = serde_json::from_str::<OAuthCredential>(&value)
+    {
+        return ApiError::bad_request(format!("invalid oauth credential JSON: {err}"))
+            .into_response();
     }
     if secret_type == SecretType::Token && name == EnvVars::DAYTONA_API_KEY {
         match state.check_daytona_api_key(value.clone()).await {

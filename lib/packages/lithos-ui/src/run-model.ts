@@ -118,7 +118,11 @@ export interface RunPlan {
 	readonly revisedAt?: string;
 }
 
-export interface RunDetail {
+/**
+ * What a run list shows of a run: the facts its summary carries, readable
+ * without loading its steps.
+ */
+export interface RunSummary {
 	readonly project: string;
 	readonly workflow: string;
 	readonly size: RunSize;
@@ -126,6 +130,11 @@ export interface RunDetail {
 	/** relative time of the run's most recent event, e.g. "2m ago" */
 	readonly lastEvent: string;
 	readonly startedBy: RunPerson;
+	/** the agent's plan: milestones and tasks spanning the whole run */
+	readonly plan?: RunPlan;
+}
+
+export interface RunDetail extends RunSummary {
 	readonly steps: readonly RunStep[];
 	/**
 	 * The workflow's real shape: fan-out, fan-in, and retry cycles. Node set is
@@ -142,8 +151,6 @@ export interface RunDetail {
 	readonly issues?: readonly RunIssue[];
 	/** the run start-to-finish as marked moments */
 	readonly timeline?: readonly RunTimelineEvent[];
-	/** the agent's plan: milestones and tasks spanning the whole run */
-	readonly plan?: RunPlan;
 }
 
 export interface RunIssue {
@@ -252,8 +259,8 @@ export interface RunProgress {
 }
 
 /** Progress from the run's plan, or undefined for a run that has no plan. */
-export function runProgress(detail: RunDetail): RunProgress | undefined {
-	const plan = detail.plan;
+export function runProgress(run: RunSummary): RunProgress | undefined {
+	const plan = run.plan;
 	if (!plan) return undefined;
 	const segments = plan.milestones.map((m) => ({
 		id: m.id,

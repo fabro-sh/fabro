@@ -15,6 +15,9 @@
 
 // May contain unused imports in some cases
 // @ts-ignore
+import type { ServerHostProcessesSettings } from './server-host-processes-settings';
+// May contain unused imports in some cases
+// @ts-ignore
 import type { ServerSandboxProviderSettings } from './server-sandbox-provider-settings';
 
 export interface ServerSandboxSettings {
@@ -22,4 +25,5 @@ export interface ServerSandboxSettings {
      * Sandbox provider policy keyed by provider kind. The bundled kinds (`local`, `docker`, `daytona`) are always present; any other key names a sandbox-driver plugin and carries its launch settings.
      */
     'providers': { [key: string]: ServerSandboxProviderSettings; };
+    'host_processes'?: ServerHostProcessesSettings;
 }

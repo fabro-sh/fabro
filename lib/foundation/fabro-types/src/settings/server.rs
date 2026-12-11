@@ -88,10 +88,6 @@ pub struct ServerApiSettings {
 pub struct ServerWebSettings {
     pub enabled: bool,
     pub url:     String,
-    /// A built second web UI on disk, served under `/v2/` beside the
-    /// embedded one. Unset serves nothing there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub v2_dir:  Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,10 +108,22 @@ pub struct ServerAuthGithubSettings {
     pub allowed_usernames: Vec<String>,
 }
 
-/// `[server.sandbox]` — which sandbox providers this server may launch.
+/// `[server.sandbox]` — which sandbox providers this server may launch, and
+/// whether a run may start processes outside its sandbox.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerSandboxSettings {
-    pub providers: ServerSandboxProvidersSettings,
+    pub providers:      ServerSandboxProvidersSettings,
+    #[serde(default)]
+    pub host_processes: ServerHostProcessesSettings,
+}
+
+/// `[server.sandbox.host_processes]` — whether a run may start processes in
+/// its worker, beside the server's secrets, rather than in its sandbox:
+/// command hooks with `sandbox = false` and `stdio` MCP servers. Disabled
+/// unless the operator enables it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerHostProcessesSettings {
+    pub enabled: bool,
 }
 
 /// Per-provider policy keyed by provider kind.

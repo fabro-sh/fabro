@@ -1581,7 +1581,9 @@ async fn a_bundle_naming_a_catalog_mcp_server_lists_its_tools_to_the_model() {
         .scenario(TwinScenario::responses(OPENAI_MODEL).text("Hello."))
         .load(twin)
         .await;
-    let settings = test_settings();
+    // The echo server is a stdio server: it runs in the worker, which the
+    // operator must allow.
+    let settings = host_process_settings(true, "");
     let state = TestAppStateBuilder::new()
         .runtime_settings(settings.server_settings, settings.manifest_run_defaults)
         .max_concurrent_runs(5)
@@ -1786,4 +1788,249 @@ async fn a_run_goal_file_layer_is_the_goal_the_stages_execute_with() {
     )
     .await;
     assert_run_goal(&app, &namespace, &run_id, GOAL).await;
+}
+
+/// Server settings over a local environment with host processes enabled or
+/// not, and `extra` appended (such as `[run]` defaults).
+fn host_process_settings(enabled: bool, extra: &str) -> helpers::TestAppSettings {
+    settings_from_toml(&format!(
+        "_version = 1\n\n[server.sandbox.host_processes]\nenabled = {enabled}\n\n\
+         [run.environment]\nid = \"local\"\n{extra}"
+    ))
+}
+
+/// A server for admission only: the `openai` provider is configured but
+/// never called, since these runs are created and not started.
+fn admission_app(settings: helpers::TestAppSettings, vault_path: &Path) -> axum::Router {
+    let state = TestAppStateBuilder::new()
+        .runtime_settings(settings.server_settings, settings.manifest_run_defaults)
+        .vault_path(vault_path.to_path_buf())
+        .llm_overlay(llm_overlay_with_provider_base_url(
+            "openai",
+            "http://127.0.0.1:9".to_string(),
+        ))
+        .vault_entries([(EnvVars::OPENAI_API_KEY, "unused")])
+        .build();
+    fabro_server::test_support::build_test_router(state)
+}
+
+/// Create a run of the agent workflow with `files` beside it: the status
+/// and the body.
+async fn create_agent_run(
+    app: &axum::Router,
+    files: &[(&str, &str)],
+) -> (StatusCode, serde_json::Value) {
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let mut bundle = vec![("workflow.fabro", AGENT_DOT)];
+    bundle.extend_from_slice(files);
+    let version_id = register_version(app, &bundle).await;
+    let mut intent = intent(&version_id, workspace.path());
+    intent["args"]["model"] = serde_json::json!(OPENAI_MODEL);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(api("/runs"))
+                .header("content-type", "application/json")
+                .body(Body::from(intent.to_string()))
+                .expect("create-run request should build"),
+        )
+        .await
+        .expect("create request routes");
+    let status = response.status();
+    let body = helpers::body_json(response.into_body()).await;
+    (status, body)
+}
+
+/// How many runs the server holds.
+async fn run_count(app: &axum::Router) -> usize {
+    let response = app
+        .clone()
+        .oneshot(get("/runs"))
+        .await
+        .expect("list request routes");
+    let body = response_json(response, StatusCode::OK, "GET /api/v1/runs").await;
+    body["data"].as_array().map_or(0, Vec::len)
+}
+
+const WORKFLOW_SETTINGS: &str = "_version = 1\n\n[workflow]\ngraph = \"workflow.fabro\"\n";
+
+/// A `[[run.hooks]]` entry named `notify` that runs `sh -c` in the worker.
+const HOST_HOOK: &str = "\n[[run.hooks]]\nname = \"notify\"\nevent = \"run_start\"\n\
+                         script = \"touch /tmp/fabro-host-hook\"\nsandbox = false\n";
+
+/// The same hook, in the sandbox.
+const SANDBOX_HOOK: &str = "\n[[run.hooks]]\nname = \"notify\"\nevent = \"run_start\"\n\
+                            script = \"true\"\n";
+
+const STDIO_SERVER: &str =
+    "\n[run.agent.mcps.files]\ntype = \"stdio\"\ncommand = [\"files-mcp\"]\n";
+
+const SCRIPT_SERVER: &str =
+    "\n[run.agent.mcps.files]\ntype = \"stdio\"\nscript = \"files-mcp --serve\"\n";
+
+const SANDBOX_SERVER: &str =
+    "\n[run.agent.mcps.files]\ntype = \"sandbox\"\ncommand = [\"files-mcp\"]\nport = 3000\n";
+
+const HTTP_SERVER: &str =
+    "\n[run.agent.mcps.files]\ntype = \"http\"\nurl = \"https://example.com/mcp\"\n";
+
+/// A bundle's files beside the workflow, by path.
+type BundleFiles = Vec<(&'static str, String)>;
+
+/// The bundles that would start a host process, each with what the
+/// refusal must name.
+fn host_process_bundles() -> Vec<(&'static str, BundleFiles, &'static str)> {
+    let workflow_toml =
+        |extra: &str| vec![("workflow.toml", format!("{WORKFLOW_SETTINGS}{extra}"))];
+    let mut project = workflow_toml("");
+    project.push((".fabro/project.toml", format!("_version = 1\n{HOST_HOOK}")));
+    vec![
+        (
+            "workflow.toml hook",
+            workflow_toml(HOST_HOOK),
+            "command hook `notify` with `sandbox = false` (from `workflow.toml`)",
+        ),
+        (
+            ".fabro/project.toml hook",
+            project,
+            "command hook `notify` with `sandbox = false` (from `.fabro/project.toml`)",
+        ),
+        (
+            "inline stdio server",
+            workflow_toml(STDIO_SERVER),
+            "stdio MCP server `files` (from `workflow.toml`)",
+        ),
+        (
+            "script server",
+            workflow_toml(SCRIPT_SERVER),
+            "stdio MCP server `files` (from `workflow.toml`)",
+        ),
+    ]
+}
+
+/// With host processes disabled, every source of a host hook or a stdio
+/// server is refused at create with a 422 that names it and the setting,
+/// and no run is created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_hooks_and_stdio_servers_are_refused_at_create() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let app = admission_app(
+        host_process_settings(false, ""),
+        &root.path().join("secrets.json"),
+    );
+    for (case, files, named) in host_process_bundles() {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let (status, body) = create_agent_run(&app, &files).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{case}: {body}");
+        let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+        assert_eq!(
+            body["errors"][0]["code"], "run_compile_invalid",
+            "{case}: {body}"
+        );
+        assert!(
+            detail.contains(named)
+                && detail.contains("`[server.sandbox.host_processes] enabled = true`"),
+            "{case}: {detail}"
+        );
+    }
+    assert_eq!(run_count(&app).await, 0, "no refused run is created");
+}
+
+/// A hook in the server's own `[run]` defaults gets no exemption.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_hook_in_the_servers_run_defaults_is_refused_at_create() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let app = admission_app(
+        host_process_settings(false, HOST_HOOK),
+        &root.path().join("secrets.json"),
+    );
+    let (status, body) = create_agent_run(&app, &[("workflow.toml", WORKFLOW_SETTINGS)]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("command hook `notify` with `sandbox = false`")
+            && detail.contains("[server.sandbox.host_processes]"),
+        "{detail}"
+    );
+    assert_eq!(run_count(&app).await, 0);
+}
+
+/// A run naming a stdio catalog entry stored while host processes were
+/// allowed is refused once the server runs with them disabled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stdio_catalog_reference_is_refused_at_create() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let vault_path = root.path().join("secrets.json");
+    let reference = "_version = 1\n\n[workflow]\ngraph = \"workflow.fabro\"\n\n\
+                     [run.agent.mcps.notes]\nid = \"echo-prod\"\n";
+    {
+        let app = admission_app(host_process_settings(true, ""), &vault_path);
+        let definition = serde_json::json!({
+            "id": "echo-prod",
+            "display_name": "Echo",
+            "transport": {"type": "stdio", "command": ["echo-mcp"], "env": {}},
+            "startup_timeout_secs": 10,
+            "tool_timeout_secs": 60
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(api("/mcp-servers"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(definition.to_string()))
+                    .expect("mcp server request should build"),
+            )
+            .await
+            .expect("mcp server request routes");
+        response_json(response, StatusCode::CREATED, "POST /api/v1/mcp-servers").await;
+        let (status, body) = create_agent_run(&app, &[("workflow.toml", reference)]).await;
+        assert_eq!(status, StatusCode::CREATED, "allowed: {body}");
+    }
+
+    // The same database, after a restart with host processes disabled.
+    let app = admission_app(host_process_settings(false, ""), &vault_path);
+    let before = run_count(&app).await;
+    let (status, body) = create_agent_run(&app, &[("workflow.toml", reference)]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let detail = body["errors"][0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("stdio MCP server `notes` (from `mcp-catalog:echo-prod`)")
+            && detail.contains("[server.sandbox.host_processes]"),
+        "{detail}"
+    );
+    assert_eq!(run_count(&app).await, before);
+}
+
+/// Sandboxed hooks and sandbox or HTTP servers stay allowed with host
+/// processes disabled, and with them enabled every refused case admits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandboxed_processes_admit_and_host_processes_admit_when_enabled() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let disabled = admission_app(
+        host_process_settings(false, ""),
+        &root.path().join("disabled").join("secrets.json"),
+    );
+    for (case, extra) in [
+        ("sandboxed hook", SANDBOX_HOOK),
+        ("sandbox server", SANDBOX_SERVER),
+        ("http server", HTTP_SERVER),
+    ] {
+        let toml = format!("{WORKFLOW_SETTINGS}{extra}");
+        let (status, body) = create_agent_run(&disabled, &[("workflow.toml", &toml)]).await;
+        assert_eq!(status, StatusCode::CREATED, "{case}: {body}");
+    }
+
+    let enabled = admission_app(
+        host_process_settings(true, HOST_HOOK),
+        &root.path().join("enabled").join("secrets.json"),
+    );
+    for (case, files, _) in host_process_bundles() {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let (status, body) = create_agent_run(&enabled, &files).await;
+        assert_eq!(status, StatusCode::CREATED, "{case}: {body}");
+    }
 }

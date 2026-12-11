@@ -244,10 +244,10 @@ fn filter_sort_and_page_runs(
         b_sort_time.cmp(&a_sort_time).then_with(|| b.id.cmp(&a.id))
     });
 
-    if let Some(after) = raw.after.as_deref() {
-        if let Some(position) = runs.iter().position(|run| run.id.to_string() == after) {
-            runs = runs.into_iter().skip(position + 1).collect();
-        }
+    if let Some(after) = raw.after.as_deref()
+        && let Some(position) = runs.iter().position(|run| run.id.to_string() == after)
+    {
+        runs = runs.into_iter().skip(position + 1).collect();
     }
 
     let first = raw.first.unwrap_or(20).min(100);

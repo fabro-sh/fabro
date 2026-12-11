@@ -255,10 +255,10 @@ async fn a_reconnecting_client_receives_every_stream_item_once_in_order() {
             .next()
             .await
             .expect("the stream runs until both branches started");
-        if petri_name(&item) == Some("visit.started") {
-            if let Some(node @ ("a" | "b")) = subject_node(&item) {
-                started.insert(node.to_string());
-            }
+        if petri_name(&item) == Some("visit.started")
+            && let Some(node @ ("a" | "b")) = subject_node(&item)
+        {
+            started.insert(node.to_string());
         }
         seen_first.push(item);
     }

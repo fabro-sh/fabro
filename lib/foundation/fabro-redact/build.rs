@@ -75,11 +75,11 @@ fn main() {
 
     // Global allowlist regexes
     code.push_str("#[allow(unreachable_pub, reason = \"Generated constants are included through a private module boundary.\")]\npub const GLOBAL_ALLOWLIST_REGEXES: &[&str] = &[\n");
-    if let Some(ref al) = config.allowlist {
-        if let Some(ref regexes) = al.regexes {
-            for r in regexes {
-                let _ = writeln!(code, "    \"{}\",", escape_rust_string(r));
-            }
+    if let Some(ref al) = config.allowlist
+        && let Some(ref regexes) = al.regexes
+    {
+        for r in regexes {
+            let _ = writeln!(code, "    \"{}\",", escape_rust_string(r));
         }
     }
     code.push_str("];\n\n");
@@ -88,11 +88,11 @@ fn main() {
     code.push_str(
         "#[allow(unreachable_pub, reason = \"Generated constants are included through a private module boundary.\")]\npub const GLOBAL_ALLOWLIST_STOPWORDS: &[&str] = &[\n",
     );
-    if let Some(ref al) = config.allowlist {
-        if let Some(ref stopwords) = al.stopwords {
-            for sw in stopwords {
-                let _ = writeln!(code, "    \"{}\",", escape_rust_string(sw));
-            }
+    if let Some(ref al) = config.allowlist
+        && let Some(ref stopwords) = al.stopwords
+    {
+        for sw in stopwords {
+            let _ = writeln!(code, "    \"{}\",", escape_rust_string(sw));
         }
     }
     code.push_str("];\n\n");
@@ -137,22 +137,22 @@ fn main() {
 
         // Allowlist regexes
         code.push_str("        allowlist_regexes: &[");
-        if let Some(ref al) = rule.allowlist {
-            if let Some(ref regexes) = al.regexes {
-                for r in regexes {
-                    let _ = write!(code, "\"{}\", ", escape_rust_string(r));
-                }
+        if let Some(ref al) = rule.allowlist
+            && let Some(ref regexes) = al.regexes
+        {
+            for r in regexes {
+                let _ = write!(code, "\"{}\", ", escape_rust_string(r));
             }
         }
         code.push_str("],\n");
 
         // Allowlist stopwords
         code.push_str("        allowlist_stopwords: &[");
-        if let Some(ref al) = rule.allowlist {
-            if let Some(ref stopwords) = al.stopwords {
-                for sw in stopwords {
-                    let _ = write!(code, "\"{}\", ", escape_rust_string(sw));
-                }
+        if let Some(ref al) = rule.allowlist
+            && let Some(ref stopwords) = al.stopwords
+        {
+            for sw in stopwords {
+                let _ = write!(code, "\"{}\", ", escape_rust_string(sw));
             }
         }
         code.push_str("],\n");

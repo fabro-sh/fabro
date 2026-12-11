@@ -6,12 +6,12 @@ import { parseAgo } from "./format.ts";
 import { SegmentedMeter } from "./progress.tsx";
 import { Initiator, RunOutputChip } from "./run-meta.tsx";
 import type {
-	RunDetail,
 	RunHeader,
 	RunPhase,
 	RunProgress,
+	RunSummary,
 } from "./run-model.ts";
-import { progressLabel, runPhase, runProgress } from "./run-model.ts";
+import { progressLabel, runProgress } from "./run-model.ts";
 import { SortableColumnHeader } from "./sortable-column-header.tsx";
 import { focusRing, folioLabel, mono } from "./styles.ts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip.tsx";
@@ -30,9 +30,8 @@ import { cn } from "./utils.ts";
 
 export type RunListPhase = RunPhase | "merged";
 
-/** A run's phase for the list: the step-derived phase, splitting complete into merged. */
-export function runListPhase(run: RunHeader, detail: RunDetail): RunListPhase {
-	const phase = runPhase(detail);
+/** A run's phase for the list: its phase, splitting complete into merged. */
+export function runListPhase(run: RunHeader, phase: RunPhase): RunListPhase {
 	if (phase === "complete") {
 		return run.output.type === "pr" && run.output.state === "merged"
 			? "merged"
@@ -96,11 +95,11 @@ export function repoName(project: string): string {
 
 const sizeRank: Record<string, number> = { XS: 0, S: 1, M: 2, L: 3, XL: 4 };
 
-// --- A resolved row: the run, its detail, and what the list derives -------
+// --- A resolved row: the run, its summary, and what the list derives ------
 
 export interface RunListRowData {
 	readonly run: RunHeader;
-	readonly detail: RunDetail;
+	readonly summary: RunSummary;
 	readonly phase: RunListPhase;
 	/** the workflow's display title, e.g. "Feature Delivery" */
 	readonly workflow: string;
@@ -114,17 +113,18 @@ export interface RunListRowData {
 /** Resolve a run once for the list: its phase, sort keys, and progress. */
 export function buildRunListRow({
 	run,
-	detail,
+	summary,
+	phase,
 	workflow,
 }: BuildRunListRowOptions): RunListRowData {
 	return {
 		run,
-		detail,
-		phase: runListPhase(run, detail),
+		summary,
+		phase: runListPhase(run, phase),
 		workflow,
-		recency: parseAgo(detail.lastEvent) ?? Number.MAX_SAFE_INTEGER,
-		durationMin: durationMinutes(detail.duration),
-		progress: runProgress(detail),
+		recency: parseAgo(summary.lastEvent) ?? Number.MAX_SAFE_INTEGER,
+		durationMin: durationMinutes(summary.duration),
+		progress: runProgress(summary),
 	};
 }
 
@@ -183,13 +183,13 @@ export function compareRunListRows(
 			d = a.run.name.localeCompare(b.run.name);
 			break;
 		case "repo":
-			d = repoName(a.detail.project).localeCompare(repoName(b.detail.project));
+			d = repoName(a.summary.project).localeCompare(repoName(b.summary.project));
 			break;
 		case "workflow":
 			d = a.workflow.localeCompare(b.workflow);
 			break;
 		case "size":
-			d = (sizeRank[a.detail.size] ?? 0) - (sizeRank[b.detail.size] ?? 0);
+			d = (sizeRank[a.summary.size] ?? 0) - (sizeRank[b.summary.size] ?? 0);
 			break;
 		case "duration":
 			d = a.durationMin - b.durationMin;
@@ -222,7 +222,7 @@ export function RunListRow({
 	showWorkflow = true,
 	showProgress = true,
 }: RunListRowProps): React.ReactNode {
-	const { run, detail, durationMin, phase } = row;
+	const { run, summary, durationMin, phase } = row;
 	return (
 		<li>
 			<a
@@ -256,7 +256,7 @@ export function RunListRow({
 						"w-40 shrink-0 truncate text-muted-foreground max-lg:hidden",
 					)}
 				>
-					{repoName(detail.project)}
+					{repoName(summary.project)}
 				</span>
 				{showWorkflow && (
 					<span
@@ -269,7 +269,7 @@ export function RunListRow({
 					</span>
 				)}
 				<span className="w-12 shrink-0 text-center font-mono text-[10px] text-muted-foreground tabular-nums max-md:hidden">
-					{detail.size}
+					{summary.size}
 				</span>
 				<span className="w-16 shrink-0 text-right font-mono text-[11px] text-muted-foreground tabular-nums max-md:hidden">
 					{durationMin}m
@@ -279,7 +279,7 @@ export function RunListRow({
 				<span className="flex w-16 shrink-0 items-center justify-end">
 					{run.output.type === "pr" && <RunOutputChip run={run} />}
 				</span>
-				<Initiator person={detail.startedBy} className="max-sm:hidden" />
+				<Initiator person={summary.startedBy} className="max-sm:hidden" />
 			</a>
 		</li>
 	);
@@ -389,7 +389,12 @@ export function RunPhaseBand({
 
 export interface BuildRunListRowOptions {
 	readonly run: RunHeader;
-	readonly detail: RunDetail;
+	readonly summary: RunSummary;
+	/**
+	 * the run's phase: runPhase(detail) for a run with its steps, or one read
+	 * from the run's own status
+	 */
+	readonly phase: RunPhase;
 	/** the workflow's display title */
 	readonly workflow: string;
 }

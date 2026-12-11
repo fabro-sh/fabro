@@ -46,10 +46,10 @@ impl ClientBackend {
     }
 
     fn ensure_run_scope(&self, run_id: &RunId) -> anyhow::Result<()> {
-        if let Some(scope) = self.run_scope {
-            if &scope != run_id {
-                anyhow::bail!("run {run_id} is outside this tool session's run scope");
-            }
+        if let Some(scope) = self.run_scope
+            && &scope != run_id
+        {
+            anyhow::bail!("run {run_id} is outside this tool session's run scope");
         }
         Ok(())
     }

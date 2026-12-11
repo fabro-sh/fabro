@@ -1739,11 +1739,10 @@ async fn post_install_finish(
         warn!(error = %err, "failed to seed default environment after install");
     }
 
-    if let Ok(settings) = fabro_config::ServerSettingsBuilder::from_toml(&settings_toml) {
-        if let Err(err) = write_artifact_store_metadata(&settings, state.storage_dir.as_ref()).await
-        {
-            warn!(error = %err, "failed to write artifact store metadata after install");
-        }
+    if let Ok(settings) = fabro_config::ServerSettingsBuilder::from_toml(&settings_toml)
+        && let Err(err) = write_artifact_store_metadata(&settings, state.storage_dir.as_ref()).await
+    {
+        warn!(error = %err, "failed to write artifact store metadata after install");
     }
     if let Some(InstallObjectStoreState::S3 {
         credential_mode: InstallObjectStoreCredentialMode::AccessKey,
@@ -1757,13 +1756,13 @@ async fn post_install_finish(
     }
     {
         let mut pending_install = lock_unpoisoned(&state.pending_install, "install session");
-        if let Some(sandbox) = pending_install.sandbox.as_mut() {
-            if matches!(
+        if let Some(sandbox) = pending_install.sandbox.as_mut()
+            && matches!(
                 sandbox.provider,
                 InstallSandboxProviderState::Daytona { .. }
-            ) {
-                sandbox.provider = InstallSandboxProviderState::Docker;
-            }
+            )
+        {
+            sandbox.provider = InstallSandboxProviderState::Docker;
         }
     }
 
@@ -1922,10 +1921,11 @@ fn sanitize_client_facing_host(host: &str) -> String {
         return host.to_string();
     }
 
-    if let Some((address, port)) = host.rsplit_once(':') {
-        if !address.contains(':') && is_wildcard_host(address) {
-            return format!("localhost:{port}");
-        }
+    if let Some((address, port)) = host.rsplit_once(':')
+        && !address.contains(':')
+        && is_wildcard_host(address)
+    {
+        return format!("localhost:{port}");
     }
 
     if is_wildcard_host(host) {

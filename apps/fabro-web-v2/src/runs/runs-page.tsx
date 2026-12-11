@@ -33,7 +33,6 @@ import {
 import type { ReactNode } from "react";
 import { Fragment, useMemo, useState } from "react";
 import type { Run } from "#data/live.ts";
-import { live } from "#data/live.ts";
 
 /* --------------------------------------------------------------------------
  * The Runs index (#/runs).
@@ -62,14 +61,13 @@ const timeWindows: readonly {
 	{ value: "30d", label: "Last 30 days", minutes: 30 * 1440 },
 ];
 
-/** A run resolved once for the list, with its workflow's title. */
+/** A run resolved once for the list, from its summary. */
 export function buildRow(run: Run): RunListRowData {
 	return buildRunListRow({
 		run,
-		detail: run.detail,
-		workflow:
-			live().workflows.find((w) => w.id === run.detail.workflow)?.title ??
-			run.detail.workflow,
+		summary: run.summary,
+		phase: run.phase,
+		workflow: run.workflowTitle,
 	});
 }
 
@@ -94,8 +92,7 @@ function TimeMenu({ value, onChange }: TimeMenuProps): ReactNode {
 
 // --- The page -------------------------------------------------------------
 
-export function RunsPage(): ReactNode {
-	const { runs } = live();
+export function RunsPage({ runs }: RunsPageProps): ReactNode {
 	const archivedCount = runs.filter((run) => run.archived).length;
 	const [query, setQuery] = useState("");
 	const [statusFilter, setStatusFilter] = useState<ReadonlySet<string>>(
@@ -117,20 +114,20 @@ export function RunsPage(): ReactNode {
 	// Filter option lists, each with its live count over the current rows.
 	const repoOptions = useMemo(
 		() =>
-			uniqueSorted(rows.map((r) => r.detail.project)).map((value) => ({
+			uniqueSorted(rows.map((r) => r.summary.project)).map((value) => ({
 				value,
 				label: repoName(value),
-				count: rows.filter((r) => r.detail.project === value).length,
+				count: rows.filter((r) => r.summary.project === value).length,
 			})),
 		[rows],
 	);
 
 	const authorOptions = useMemo(
 		() =>
-			uniqueSorted(rows.map((r) => r.detail.startedBy.name)).map((value) => ({
+			uniqueSorted(rows.map((r) => r.summary.startedBy.name)).map((value) => ({
 				value,
 				label: value,
-				count: rows.filter((r) => r.detail.startedBy.name === value).length,
+				count: rows.filter((r) => r.summary.startedBy.name === value).length,
 			})),
 		[rows],
 	);
@@ -147,16 +144,17 @@ export function RunsPage(): ReactNode {
 		const q = query.trim().toLowerCase();
 		const within =
 			timeWindows.find((w) => w.value === timeWindow)?.minutes ?? Infinity;
-		return rows.filter(({ run, detail, phase, recency, workflow }) => {
+		return rows.filter(({ run, summary, phase, recency, workflow }) => {
 			if (recency > within) return false;
 			if (statusFilter.size && !statusFilter.has(phase)) return false;
-			if (repoFilter.size && !repoFilter.has(detail.project)) return false;
-			if (whoFilter.size && !whoFilter.has(detail.startedBy.name)) return false;
+			if (repoFilter.size && !repoFilter.has(summary.project)) return false;
+			if (whoFilter.size && !whoFilter.has(summary.startedBy.name))
+				return false;
 			if (!q) return true;
 			const branch = run.output.type === "branch" ? run.output.name : "";
 			const pr = run.output.type === "pr" ? `#${run.output.number}` : "";
 			const hay =
-				`${run.name} ${detail.project} ${workflow} ${branch} ${pr}`.toLowerCase();
+				`${run.name} ${summary.project} ${workflow} ${branch} ${pr}`.toLowerCase();
 			return hay.includes(q);
 		});
 	}, [rows, query, statusFilter, repoFilter, whoFilter, timeWindow]);
@@ -360,6 +358,9 @@ export function RunsPage(): ReactNode {
 	);
 }
 
+interface RunsPageProps {
+	readonly runs: readonly Run[];
+}
 interface TimeMenuProps {
 	readonly value: TimeWindow;
 	readonly onChange: (value: TimeWindow) => void;

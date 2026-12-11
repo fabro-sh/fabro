@@ -39,6 +39,7 @@ pub(crate) fn spa_check(args: SpaCheckArgs) -> Result<()> {
     let asset_dir = root.join("lib/apps/fabro-spa/assets");
     check_spa_asset_budgets(
         &asset_dir,
+        "fabro-spa",
         args.asset_budget_bytes,
         args.payload_budget_bytes,
     )?;
@@ -52,6 +53,7 @@ pub(crate) fn spa_check(args: SpaCheckArgs) -> Result<()> {
     mirror_dist(&dist_dir, staging.path())?;
     check_spa_asset_budgets(
         staging.path(),
+        "fabro-spa",
         args.asset_budget_bytes,
         args.payload_budget_bytes,
     )?;
@@ -66,20 +68,21 @@ pub(crate) fn spa_check(args: SpaCheckArgs) -> Result<()> {
 )]
 pub(super) fn check_spa_asset_budgets(
     asset_dir: &Path,
+    label: &str,
     asset_budget_bytes: u64,
     payload_budget_bytes: u64,
 ) -> Result<()> {
     let report = budget_report(asset_dir)?;
 
-    println!("fabro-spa asset bytes: {}", report.asset_bytes);
+    println!("{label} asset bytes: {}", report.asset_bytes);
     println!(
-        "fabro-spa estimated compressed payload bytes: {}",
+        "{label} estimated compressed payload bytes: {}",
         report.compressed_payload_bytes
     );
 
     if report.asset_bytes > asset_budget_bytes {
         bail!(
-            "fabro-spa embedded assets exceed budget: {} > {}",
+            "{label} embedded assets exceed budget: {} > {}",
             report.asset_bytes,
             asset_budget_bytes
         );
@@ -87,7 +90,7 @@ pub(super) fn check_spa_asset_budgets(
 
     if report.compressed_payload_bytes > payload_budget_bytes {
         bail!(
-            "fabro-spa compressed payload exceeds budget: {} > {}",
+            "{label} compressed payload exceeds budget: {} > {}",
             report.compressed_payload_bytes,
             payload_budget_bytes
         );

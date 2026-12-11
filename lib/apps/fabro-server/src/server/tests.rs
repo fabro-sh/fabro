@@ -1346,6 +1346,161 @@ enabled = false
     );
 }
 
+/// Server settings whose `[run]` defaults carry a `sandbox = false` hook
+/// that creates `marker` when a run starts, with host processes as given.
+fn host_hook_settings(marker: &Path, host_processes: bool) -> String {
+    format!(
+        r#"
+_version = 1
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.sandbox.host_processes]
+enabled = {host_processes}
+
+[run.environment]
+id = "local"
+
+[[run.hooks]]
+name = "marker"
+event = "run_start"
+command = ["touch", "{}"]
+sandbox = false
+"#,
+        marker.display()
+    )
+}
+
+/// Create a run on a local folder and make it runnable, without a
+/// scheduler: the test launches it with `execute_run`.
+async fn create_runnable_local_run(state: &Arc<AppState>, app: &Router, folder: &Path) -> RunId {
+    let workflow_version_id = store_workflow_version(state, MINIMAL_DOT, None).await;
+    let mut intent = folder_intent(workflow_version_id, folder.to_string_lossy());
+    intent["environment_id"] = json!("local");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(api("/runs"))
+                .header("content-type", "application/json")
+                .body(Body::from(intent.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_json!(response, StatusCode::CREATED).await;
+    let run_id: RunId = body["id"].as_str().unwrap().parse().unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(api(&format!("/runs/{run_id}/start")))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    run_id
+}
+
+/// The run's terminal status and failure message.
+async fn run_end(state: &AppState, run_id: RunId) -> (RunStatus, Option<String>) {
+    let projection = state.load_run_projection(&run_id).await.unwrap();
+    let failure = projection
+        .conclusion
+        .as_ref()
+        .and_then(|conclusion| conclusion.failure.as_ref())
+        .map(|failure| failure.detail.message.clone());
+    (projection.status, failure)
+}
+
+/// A run admitted while host processes were allowed fails at launch once
+/// they are disabled, and its host hook never runs. With them allowed the
+/// same run starts the hook, so the marker proves what was prevented.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_hook_admitted_earlier_is_refused_at_in_process_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("hook-ran");
+    let folder = dir.path().join("workspace");
+    std::fs::create_dir(&folder).unwrap();
+    let enabled = host_hook_settings(&marker, true);
+    let state = test_app_state_with_settings_in_process(
+        server_settings_from_toml(&enabled),
+        manifest_run_defaults_from_toml(&enabled),
+    );
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let allowed = create_runnable_local_run(&state, &app, &folder).await;
+    execute_run(Arc::clone(&state), allowed).await;
+    assert_eq!(run_end(&state, allowed).await.0, RunStatus::Succeeded {
+        reason: SuccessReason::Completed,
+    });
+    assert!(marker.exists(), "with host processes allowed the hook runs");
+    std::fs::remove_file(&marker).unwrap();
+
+    let refused = create_runnable_local_run(&state, &app, &folder).await;
+    state
+        .replace_runtime_settings(resolved_runtime_settings_from_toml(&host_hook_settings(
+            &marker, false,
+        )))
+        .unwrap();
+    execute_run(Arc::clone(&state), refused).await;
+
+    let (status, failure) = run_end(&state, refused).await;
+    assert_eq!(status, RunStatus::Failed {
+        reason: FailureReason::LaunchFailed,
+    });
+    let failure = failure.expect("the launch failure is recorded");
+    assert!(
+        failure.contains("command hook `marker`")
+            && failure.contains("`[server.sandbox.host_processes] enabled = true`"),
+        "{failure}"
+    );
+    assert!(!marker.exists(), "the refused hook must not run");
+}
+
+/// The worker launch path checks the admitted graphs before it starts a
+/// worker: the recording runtime would refuse any start with its own error.
+#[tokio::test]
+async fn a_host_hook_admitted_earlier_is_refused_before_a_worker_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("hook-ran");
+    let folder = dir.path().join("workspace");
+    std::fs::create_dir(&folder).unwrap();
+    let enabled = host_hook_settings(&marker, true);
+    let state = TestAppStateBuilder::new()
+        .runtime_settings(
+            server_settings_from_toml(&enabled),
+            manifest_run_defaults_from_toml(&enabled),
+        )
+        .worker_runtime(StdArc::new(RecordingWorkerRuntime::default()))
+        .build();
+    let app = crate::test_support::build_test_router(Arc::clone(&state));
+
+    let run_id = create_runnable_local_run(&state, &app, &folder).await;
+    state
+        .replace_runtime_settings(resolved_runtime_settings_from_toml(&host_hook_settings(
+            &marker, false,
+        )))
+        .unwrap();
+    execute_run(Arc::clone(&state), run_id).await;
+
+    let (status, failure) = run_end(&state, run_id).await;
+    assert_eq!(status, RunStatus::Failed {
+        reason: FailureReason::LaunchFailed,
+    });
+    let failure = failure.expect("the launch failure is recorded");
+    assert!(
+        failure.contains("command hook `marker`")
+            && failure.contains("`[server.sandbox.host_processes] enabled = true`"),
+        "{failure}"
+    );
+}
+
 #[test]
 fn clone_sandbox_credentials_are_available_for_clone_based_providers() {
     use fabro_types::SandboxProviderKind;
@@ -6441,18 +6596,10 @@ async fn static_favicon_is_served() {
 }
 
 #[tokio::test]
-async fn v2_ui_is_served_from_its_directory() {
-    let dir = std::env::temp_dir().join(format!("fabro-v2-ui-test-{}", Ulid::new()));
-    let root = dir.join("dist");
-    std::fs::create_dir_all(root.join("assets")).unwrap();
-    std::fs::write(root.join("index.html"), "<p>v2 shell</p>").unwrap();
-    std::fs::write(root.join("assets/app-Ab12Cd34.js"), "console.log('v2')").unwrap();
-    std::fs::write(root.join("assets/app-Ab12Cd34.js.map"), "{}").unwrap();
-    std::fs::write(dir.join("secret.txt"), "outside the v2 root").unwrap();
+async fn v2_ui_is_served_from_the_embedded_build() {
     let app =
         crate::test_support::build_test_router_with_options(test_app_state(), RouterOptions {
             static_asset_root: Some(spa_fixture_root()),
-            v2_asset_root: Some(root),
             ..RouterOptions::default()
         });
     let get = |uri: &str, accept: &str| {
@@ -6463,22 +6610,32 @@ async fn v2_ui_is_served_from_its_directory() {
             .unwrap()
     };
     let body = |response: Response| async move {
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        String::from_utf8(bytes.to_vec()).unwrap()
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
     };
 
     let response = app.clone().oneshot(get("/v2", "text/html")).await.unwrap();
     assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
     assert_eq!(response.headers()["location"], "/v2/");
 
-    let response = app
-        .clone()
-        .oneshot(get("/v2/assets/app-Ab12Cd34.js", "*/*"))
-        .await
-        .unwrap();
+    // Paths that only start with "v2" stay with the main SPA.
+    let response = app.clone().oneshot(get("/v2x", "text/html")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/javascript");
-    assert_eq!(body(response).await, "console.log('v2')");
+
+    // The rest needs a v2 build embedded by `cargo dev spa refresh`.
+    let Some(index) = fabro_spa::get_v2("index.html") else {
+        return;
+    };
+    let index = std::str::from_utf8(index.as_ref()).unwrap().to_owned();
+    let script = index
+        .split("src=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .filter(|src| src.starts_with("/v2/assets/"))
+        .expect("the v2 index.html should load a script from /v2/assets/")
+        .to_owned();
 
     // A browser navigation to any v2 route gets the v2 shell, not the main SPA's.
     let response = app
@@ -6487,36 +6644,20 @@ async fn v2_ui_is_served_from_its_directory() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body(response).await, "<p>v2 shell</p>");
+    assert_eq!(body(response).await, index.as_bytes());
 
-    let response = app
-        .clone()
-        .oneshot(get("/v2/assets/missing.js", "*/*"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // Source maps are never served, even when the build wrote them.
-    let response = app
-        .clone()
-        .oneshot(get("/v2/assets/app-Ab12Cd34.js.map", "*/*"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    let response = app
-        .clone()
-        .oneshot(get("/v2/../secret.txt", "*/*"))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    // Paths that only start with "v2" stay with the main SPA.
-    let response = app.oneshot(get("/v2x", "text/html")).await.unwrap();
+    let response = app.clone().oneshot(get(&script, "*/*")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_ne!(body(response).await, "<p>v2 shell</p>");
+    assert_eq!(response.headers()["content-type"], "text/javascript");
 
-    std::fs::remove_dir_all(dir).unwrap();
+    for missing in [
+        "/v2/assets/missing.js".to_owned(),
+        format!("{script}.map"),
+        "/v2/../index.html".to_owned(),
+    ] {
+        let response = app.clone().oneshot(get(&missing, "*/*")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -9610,6 +9751,9 @@ _version = 1
 
 [server.auth]
 methods = ["dev-token"]
+
+[server.sandbox.host_processes]
+enabled = true
 
 [run.execution]
 mode = "dry_run"

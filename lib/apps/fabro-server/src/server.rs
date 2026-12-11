@@ -61,6 +61,7 @@ use fabro_llm::credentials::CredentialProvider;
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_llm::{ClientOptions, FabroClient};
 use fabro_mcp_store::McpServerStore;
+use fabro_petri::admission::{self, AdmittedGraphs};
 use fabro_petri::controls::{RunControls, SteerError};
 use fabro_petri::projector::Projector;
 use fabro_petri::providers::SandboxProviderConfig;
@@ -94,9 +95,9 @@ use fabro_types::settings::server::{
 use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_projection};
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
-    ModelRef, ModelTestMode, PendingReason, Principal, PullRequestLink, QuestionType,
-    RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind, RunStreamItem,
-    RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    ModelRef, ModelTestMode, PendingReason, PetriAdmission, Principal, PullRequestLink,
+    QuestionType, RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind,
+    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -1885,8 +1886,6 @@ pub struct RouterOptions {
     /// returns a 503 "build in progress" page on miss, so developers see
     /// their edits or a clear signal — never stale embedded bytes.
     pub watch_web:         bool,
-    /// `[server.web].v2_dir`: a built second web UI served under `/v2/`.
-    pub v2_asset_root:     Option<PathBuf>,
 }
 
 impl Default for RouterOptions {
@@ -1896,7 +1895,6 @@ impl Default for RouterOptions {
             static_asset_root: None,
             github_endpoints:  None,
             watch_web:         false,
-            v2_asset_root:     None,
         }
     }
 }
@@ -1917,7 +1915,6 @@ pub fn build_router_with_options(
         static_asset_root,
         github_endpoints,
         watch_web,
-        v2_asset_root,
     } = options;
     let translation_state = Arc::clone(&state);
     let state_for_canonical_host = Arc::clone(&state);
@@ -1978,27 +1975,20 @@ pub fn build_router_with_options(
         .fallback_service(service_fn(move |req: axum_extract::Request| {
             let dispatch = dispatch.clone();
             let static_asset_root = static_asset_root.clone();
-            let v2_asset_root = v2_asset_root.clone();
             async move {
                 let path = req.uri().path().to_string();
                 let dispatch_path = path.starts_with("/api/")
                     || path == "/health"
                     || (web_enabled && path.starts_with("/auth/"));
-                let v2 = v2_asset_root
-                    .as_deref()
-                    .zip(path.strip_prefix("/v2"))
-                    .filter(|(_, rest)| {
-                        web_enabled
-                            && (rest.is_empty() || rest.starts_with('/'))
-                            && matches!(req.method(), &Method::GET | &Method::HEAD)
-                    });
+                let v2_rest = path.strip_prefix("/v2").filter(|rest| {
+                    web_enabled
+                        && (rest.is_empty() || rest.starts_with('/'))
+                        && matches!(req.method(), &Method::GET | &Method::HEAD)
+                });
                 if dispatch_path {
                     dispatch.oneshot(req).await
-                } else if let Some((root, rest)) = v2 {
-                    let headers = req.headers().clone();
-                    Ok::<_, std::convert::Infallible>(
-                        static_files::serve_v2(rest, &headers, root).await,
-                    )
+                } else if let Some(rest) = v2_rest {
+                    Ok::<_, std::convert::Infallible>(static_files::serve_v2(rest, req.headers()))
                 } else if web_enabled && removed_web_route(&path) {
                     Ok::<_, std::convert::Infallible>(StatusCode::NOT_FOUND.into_response())
                 } else if web_enabled && matches!(req.method(), &Method::GET | &Method::HEAD) {
@@ -3545,6 +3535,58 @@ async fn reject_run_if_sandbox_provider_disabled(
     true
 }
 
+/// Reject the run before its worker launches if its admitted graphs would
+/// start a host hook or a `stdio` MCP server while
+/// `[server.sandbox.host_processes]` is disabled, as for a run created
+/// before the setting was turned off. Returns `true` when the run was
+/// rejected.
+async fn reject_run_if_host_processes_disabled(
+    state: &Arc<AppState>,
+    server_settings: &ServerSettings,
+    run_id: RunId,
+    admitted: &PetriAdmission,
+) -> bool {
+    if server_settings.server.sandbox.host_processes.enabled {
+        return false;
+    }
+    match admission::load(&state.store_ref().blobs(), admitted).await {
+        Ok(graphs) => {
+            reject_graphs_if_host_processes_disabled(state, server_settings, run_id, &graphs).await
+        }
+        Err(err) => {
+            let error = format!(
+                "the run's admitted graphs could not be read to check them against \
+                 [server.sandbox.host_processes]: {}",
+                collect_chain(&err).join(": ")
+            );
+            reject_for_host_processes(state, run_id, error).await;
+            true
+        }
+    }
+}
+
+/// [`reject_run_if_host_processes_disabled`] for graphs the caller already
+/// loaded.
+async fn reject_graphs_if_host_processes_disabled(
+    state: &Arc<AppState>,
+    server_settings: &ServerSettings,
+    run_id: RunId,
+    graphs: &AdmittedGraphs,
+) -> bool {
+    let Some(error) =
+        run_manifest::host_process_policy_error(server_settings, &graphs.host_processes())
+    else {
+        return false;
+    };
+    reject_for_host_processes(state, run_id, error).await;
+    true
+}
+
+async fn reject_for_host_processes(state: &Arc<AppState>, run_id: RunId, error: String) {
+    tracing::warn!(run_id = %run_id, error = %error, "Host processes disabled by server policy");
+    persist_run_failure(state, run_id, FailureReason::LaunchFailed, error).await;
+}
+
 /// Record a host failure only while no terminal result is committed. This
 /// also handles a worker wait/launch error racing its durable Petri finish.
 /// The managed run settles on whichever terminal result the store committed.
@@ -3822,10 +3864,10 @@ pub(in crate::server) fn settle_managed_run_at_terminal_record(
     run_id: RunId,
     record: &PlatformRecord,
 ) {
-    if let PlatformRecord::RunLifecycle(record) = record {
-        if is_terminal_transition(record) {
-            apply_lifecycle_to_managed_run(state, run_id, record);
-        }
+    if let PlatformRecord::RunLifecycle(record) = record
+        && is_terminal_transition(record)
+    {
+        apply_lifecycle_to_managed_run(state, run_id, record);
     }
 }
 
@@ -4268,13 +4310,21 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
         }
     };
     let agent_fabro_tools_enabled = run_state.spec.settings.run.agent.fabro_tools;
+    let server_settings = state.server_settings();
     if reject_run_if_sandbox_provider_disabled(
         &state,
-        &state.server_settings(),
+        &server_settings,
         run_id,
         &run_state.spec.settings.run,
     )
     .await
+        || reject_run_if_host_processes_disabled(
+            &state,
+            &server_settings,
+            run_id,
+            &run_state.spec.admission,
+        )
+        .await
     {
         return;
     }

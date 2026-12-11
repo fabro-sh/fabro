@@ -291,15 +291,14 @@ impl MiniJinjaErrorDetails {
             }
         }
 
-        if let (Some(origin), Some(fragment_start), Some(len)) = (origin, span_start, span_len) {
-            if let Some(start) = origin.fragment_start().checked_add(fragment_start) {
-                if let Some((origin_line, _)) = source_position(origin.source_text(), start) {
-                    source_text = Some(origin.clone_source_text());
-                    line = Some(origin_line);
-                    span_start = Some(start);
-                    span_len = Some(len);
-                }
-            }
+        if let (Some(origin), Some(fragment_start), Some(len)) = (origin, span_start, span_len)
+            && let Some(start) = origin.fragment_start().checked_add(fragment_start)
+            && let Some((origin_line, _)) = source_position(origin.source_text(), start)
+        {
+            source_text = Some(origin.clone_source_text());
+            line = Some(origin_line);
+            span_start = Some(start);
+            span_len = Some(len);
         }
 
         let span = span_start
@@ -344,13 +343,13 @@ fn primary_template_error(error: &minijinja::Error) -> &minijinja::Error {
 
     let mut current = error as &(dyn std::error::Error + 'static);
     while let Some(source) = current.source() {
-        if let Some(template_error) = source.downcast_ref::<minijinja::Error>() {
-            if matches!(
+        if let Some(template_error) = source.downcast_ref::<minijinja::Error>()
+            && matches!(
                 template_error.kind(),
                 ErrorKind::SyntaxError | ErrorKind::UndefinedError
-            ) {
-                selected = Some(template_error);
-            }
+            )
+        {
+            selected = Some(template_error);
         }
         current = source;
     }

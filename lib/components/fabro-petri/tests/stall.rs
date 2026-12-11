@@ -346,13 +346,12 @@ async fn a_dropped_paused_execution_stops_its_monitor_and_resumes_parked() {
     // Wait for the coordinator to persist the pause before simulating a crash.
     time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(logs) = store.open(&RunKey::new("stall"), Access::Read).await {
-                if host::stored_state(&*logs)
+            if let Ok(logs) = store.open(&RunKey::new("stall"), Access::Read).await
+                && host::stored_state(&*logs)
                     .await
                     .is_ok_and(|state| state.paused)
-                {
-                    break;
-                }
+            {
+                break;
             }
             time::sleep(Duration::from_millis(10)).await;
         }

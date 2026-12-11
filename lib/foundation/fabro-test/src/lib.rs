@@ -468,7 +468,7 @@ static MARKER_HANDLE: Mutex<Option<(PathBuf, File)>> = Mutex::new(None);
     reason = "This synchronous test-support helper uses uuidgen when available to create stable unique case IDs."
 )]
 fn test_case_id() -> String {
-    let ulid = std::process::Command::new("uuidgen")
+    std::process::Command::new("uuidgen")
         .arg("-r")
         .output()
         .ok()
@@ -482,8 +482,7 @@ fn test_case_id() -> String {
                 .expect("system time should be after unix epoch")
                 .as_nanos();
             format!("{nanos:032x}")
-        });
-    ulid
+        })
 }
 
 fn current_pid() -> u32 {
@@ -497,20 +496,20 @@ fn session_paths() -> (SessionMode, String, SessionPaths) {
 
 fn session_paths_for_run_id(run_id: Option<&str>) -> (SessionMode, String, SessionPaths) {
     let base_dir = short_session_base_dir();
-    if let Some(run_id) = run_id {
-        if !run_id.trim().is_empty() {
-            let short_id = shorten_session_id(run_id);
-            let root = base_dir.join(format!("n-{short_id}"));
-            return (SessionMode::Nextest, run_id.to_string(), SessionPaths {
-                server: ServerPaths {
-                    root:        root.clone(),
-                    storage_dir: root.join("storage"),
-                    socket_path: root.join("fabro.sock"),
-                    config_path: root.join("settings.toml"),
-                },
-                root,
-            });
-        }
+    if let Some(run_id) = run_id
+        && !run_id.trim().is_empty()
+    {
+        let short_id = shorten_session_id(run_id);
+        let root = base_dir.join(format!("n-{short_id}"));
+        return (SessionMode::Nextest, run_id.to_string(), SessionPaths {
+            server: ServerPaths {
+                root:        root.clone(),
+                storage_dir: root.join("storage"),
+                socket_path: root.join("fabro.sock"),
+                config_path: root.join("settings.toml"),
+            },
+            root,
+        });
     }
 
     let process_id = format!("process-{}", current_pid());
@@ -730,11 +729,10 @@ fn strip_managed_storage_settings(contents: &str) -> &str {
         return contents;
     }
 
-    let after_marker = contents
+    (contents
         .strip_prefix(MANAGED_STORAGE_MARKER)
         .and_then(|rest| rest.strip_prefix('\n'))
-        .unwrap_or("");
-    after_marker
+        .unwrap_or("")) as _
 }
 
 fn settings_storage_dir(settings_path: &Path) -> Option<PathBuf> {

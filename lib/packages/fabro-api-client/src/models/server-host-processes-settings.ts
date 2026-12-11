@@ -15,11 +15,9 @@
 
 
 /**
- * A pending human-in-the-loop question summary.
+ * Whether runs may start processes in their worker, beside the server\'s secrets, rather than in their sandbox: command hooks with `sandbox = false` and `stdio` MCP servers. Disabled unless `[server.sandbox.host_processes] enabled = true`.
  */
-export interface RunQuestion {
-    /**
-     * Question text.
-     */
-    'text': string;
+export interface ServerHostProcessesSettings {
+    'enabled': boolean;
 }
+

@@ -104,11 +104,16 @@ fn render_graph_subprocess_exe(
             return Ok(current);
         }
 
-        let candidate = current
-            .parent()
-            .and_then(|parent| parent.parent())
-            .map(|parent| parent.join(if cfg!(windows) { "fabro.exe" } else { "fabro" }));
-        if let Some(candidate) = candidate.filter(|path| path.is_file()) {
+        // Cargo 1.100 can put test binaries in <profile>/build/<crate>/<hash>/out.
+        let search_depth = if cfg!(test) { 4 } else { 1 };
+        let binary = if cfg!(windows) { "fabro.exe" } else { "fabro" };
+        if let Some(candidate) = current
+            .ancestors()
+            .skip(2)
+            .take(search_depth)
+            .map(|dir| dir.join(binary))
+            .find(|path| path.is_file())
+        {
             return Ok(candidate);
         }
 

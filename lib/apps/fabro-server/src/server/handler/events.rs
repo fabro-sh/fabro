@@ -252,13 +252,12 @@ async fn attach_run_stream(state: Arc<AppState>, id: RunId, after: Option<u64>) 
                 for item in items {
                     cursor = item.stream_seq;
                     let terminal = stream_item_is_terminal(&item);
-                    if let Some(sse_event) = sse_event_from_stream_item(&item) {
-                        if sender
+                    if let Some(sse_event) = sse_event_from_stream_item(&item)
+                        && sender
                             .send(Ok::<Event, std::convert::Infallible>(sse_event))
                             .is_err()
-                        {
-                            return;
-                        }
+                    {
+                        return;
                     }
                     if terminal {
                         return;

@@ -48,6 +48,8 @@
 //!   surviving Git workspaces when their scopes are acquired;
 //! - [`platform_records`]: Fabro's platform records as the adapters reach them,
 //!   in the server's database or over its API from a worker;
+//! - [`host_processes`]: the hooks and MCP servers an admitted run would start
+//!   in its worker rather than in its sandbox, for the server's policy;
 //! - [`host_tools`]: Fabro's run tools on every native agent session of a run,
 //!   through Petri's `HostTools` capability;
 //! - [`controls`]: the controls Fabro drives on a live run (pause, unpause,
@@ -71,6 +73,7 @@ pub mod engine;
 pub mod fork;
 mod git_identity;
 pub mod hooks;
+pub mod host_processes;
 pub mod host_tools;
 pub mod http_store;
 pub mod interview;

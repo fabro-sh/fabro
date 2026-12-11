@@ -816,25 +816,26 @@ async fn finalize_created_run(
             ),
         );
     }
-    if !explicit_title_supplied && !ready_provider_ids.is_empty() {
-        if let Some(llm_result) = llm_client_for_title {
-            let run_spec = &created.spec;
-            let workflow = run_title_generation::workflow_summary(&run_spec.graph);
-            let run_inputs = run_spec.settings.run.inputs.clone();
-            let title_catalog = state.catalog();
-            if let Some(title_model) = title_catalog.small_default_for(&ready_provider_ids) {
-                spawn_generated_title_task(GeneratedTitleTask {
-                    state: Arc::clone(&state),
-                    run_id: created.run_id,
-                    deterministic_title,
-                    workflow_target: title_generation_target.to_string(),
-                    workflow,
-                    run_inputs,
-                    client: llm_result.client,
-                    model_id: title_model.model.id().to_string(),
-                    provider_id: title_model.provider.id().clone(),
-                });
-            }
+    if !explicit_title_supplied
+        && !ready_provider_ids.is_empty()
+        && let Some(llm_result) = llm_client_for_title
+    {
+        let run_spec = &created.spec;
+        let workflow = run_title_generation::workflow_summary(&run_spec.graph);
+        let run_inputs = run_spec.settings.run.inputs.clone();
+        let title_catalog = state.catalog();
+        if let Some(title_model) = title_catalog.small_default_for(&ready_provider_ids) {
+            spawn_generated_title_task(GeneratedTitleTask {
+                state: Arc::clone(&state),
+                run_id: created.run_id,
+                deterministic_title,
+                workflow_target: title_generation_target.to_string(),
+                workflow,
+                run_inputs,
+                client: llm_result.client,
+                model_id: title_model.model.id().to_string(),
+                provider_id: title_model.provider.id().clone(),
+            });
         }
     }
     info!(run_id = %created.run_id, "Run created from intent");
@@ -1212,7 +1213,7 @@ async fn run_preflight(
             .into_response();
     }
     let (_, ready_providers) = state.resolve_llm_client_with_ready_ids().await;
-    let check = match run_manifest::check_prepared_manifest(
+    let mut check = match run_manifest::check_prepared_manifest(
         &state,
         &prepared,
         vars,
@@ -1226,6 +1227,7 @@ async fn run_preflight(
         }
         Err(err) => return ApiError::bad_request(err.to_string()).into_response(),
     };
+    check.refuse_host_processes(&state.server_settings());
     let response = match run_manifest::run_preflight(&state, &prepared, &check).await {
         Ok((response, _ok)) => response,
         Err(err) => {
@@ -1265,7 +1267,7 @@ async fn validate_run_manifest(
             .into_response();
     }
     let (_, ready_providers) = state.resolve_llm_client_with_ready_ids().await;
-    let check = match run_manifest::check_prepared_manifest(
+    let mut check = match run_manifest::check_prepared_manifest(
         &state,
         &prepared,
         vars,
@@ -1279,6 +1281,7 @@ async fn validate_run_manifest(
         }
         Err(err) => return ApiError::bad_request(err.to_string()).into_response(),
     };
+    check.refuse_host_processes(&state.server_settings());
     (
         StatusCode::OK,
         Json(run_manifest::validate_response(&prepared, &check)),

@@ -225,19 +225,18 @@ impl Planner {
                 continue;
             }
             for workspace in owned {
-                if let Some((recorded_workspace, sha)) = self.recorded.get(&key) {
-                    if recorded_workspace
+                if let Some((recorded_workspace, sha)) = self.recorded.get(&key)
+                    && recorded_workspace
                         .as_deref()
                         .is_none_or(|id| id == workspace)
-                    {
-                        candidates
-                            .entry(workspace)
-                            .or_default()
-                            .push(RestoreTarget {
-                                key,
-                                sha: sha.clone(),
-                            });
-                    }
+                {
+                    candidates
+                        .entry(workspace)
+                        .or_default()
+                        .push(RestoreTarget {
+                            key,
+                            sha: sha.clone(),
+                        });
                 }
             }
         }

@@ -1432,15 +1432,15 @@ async fn persist_cli_install_outputs_with(
         {
             rollback_failures.push(restore_err.to_string());
         }
-        if let Some(write) = settings_write {
-            if let Err(restore_err) = restore_optional_file(write.path, write.previous_contents) {
-                rollback_failures.push(restore_err.to_string());
-            }
+        if let Some(write) = settings_write
+            && let Err(restore_err) = restore_optional_file(write.path, write.previous_contents)
+        {
+            rollback_failures.push(restore_err.to_string());
         }
-        if let Some(write) = dev_token_write_for_rollback.as_ref() {
-            if let Err(restore_err) = rollback_dev_token_write(write) {
-                rollback_failures.push(restore_err.to_string());
-            }
+        if let Some(write) = dev_token_write_for_rollback.as_ref()
+            && let Err(restore_err) = rollback_dev_token_write(write)
+        {
+            rollback_failures.push(restore_err.to_string());
         }
         if rollback_failures.is_empty() {
             return Err(err);

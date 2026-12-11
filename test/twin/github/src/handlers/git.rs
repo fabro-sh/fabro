@@ -262,12 +262,11 @@ fn parse_cgi_response(raw: &[u8]) -> Response {
 
     for line in header_str.lines() {
         if let Some(status_str) = line.strip_prefix("Status: ") {
-            if let Some(code_str) = status_str.split_whitespace().next() {
-                if let Ok(code) = code_str.parse::<u16>() {
-                    if let Ok(s) = StatusCode::from_u16(code) {
-                        status = s;
-                    }
-                }
+            if let Some(code_str) = status_str.split_whitespace().next()
+                && let Ok(code) = code_str.parse::<u16>()
+                && let Ok(s) = StatusCode::from_u16(code)
+            {
+                status = s;
             }
         } else if let Some((name, value)) = line.split_once(": ") {
             builder = builder.header(name, value.trim());

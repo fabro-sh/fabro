@@ -70,12 +70,16 @@ fn spawn_detached_unix(args: &[&str], env: &[(&str, &str)], env_remove: &[&str])
                     // any references to the original terminal.
                     let _ = fork::close_fd();
 
-                    // Set environment variables before exec.
-                    for (key, value) in env {
-                        std::env::set_var(key, value);
-                    }
-                    for key in env_remove {
-                        std::env::remove_var(key);
+                    #[expect(unsafe_code, reason = "The detached child owns its environment.")]
+                    // SAFETY: only the calling thread survives fork; the parent
+                    // and grandchild do not share an environment.
+                    unsafe {
+                        for (key, value) in env {
+                            std::env::set_var(key, value);
+                        }
+                        for key in env_remove {
+                            std::env::remove_var(key);
+                        }
                     }
 
                     // Replace the process with the target command.

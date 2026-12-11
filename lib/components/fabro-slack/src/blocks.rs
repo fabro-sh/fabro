@@ -150,11 +150,11 @@ fn context_section(context_display: &str) -> Option<Value> {
 /// section + optional context preview + a divider before the buttons.
 fn lead_blocks(question: &Question, run_web_url: Option<&str>) -> Vec<Value> {
     let mut blocks = vec![header_section(question, run_web_url)];
-    if let Some(context_display) = question.context_display.as_deref() {
-        if let Some(section) = context_section(context_display) {
-            blocks.push(section);
-            blocks.push(divider());
-        }
+    if let Some(context_display) = question.context_display.as_deref()
+        && let Some(section) = context_section(context_display)
+    {
+        blocks.push(section);
+        blocks.push(divider());
     }
     blocks
 }
@@ -352,10 +352,10 @@ pub fn run_lifecycle_blocks(
         ),
         lifecycle_mrkdwn_field("Run ID", &format!("`{}`", lifecycle_field(details.run_id))),
     ];
-    if !matches!(kind, RunLifecycleKind::Failed) {
-        if let Some(result) = details.result.filter(|value| !value.trim().is_empty()) {
-            fields.push(lifecycle_mrkdwn_field("Result", &lifecycle_field(result)));
-        }
+    if !matches!(kind, RunLifecycleKind::Failed)
+        && let Some(result) = details.result.filter(|value| !value.trim().is_empty())
+    {
+        fields.push(lifecycle_mrkdwn_field("Result", &lifecycle_field(result)));
     }
     if let Some(duration_ms) = details.duration_ms {
         fields.push(lifecycle_mrkdwn_field(
@@ -368,13 +368,13 @@ pub fn run_lifecycle_blocks(
         "fields": fields
     }));
 
-    if matches!(kind, RunLifecycleKind::Failed) {
-        if let Some(result) = details.result.filter(|value| !value.trim().is_empty()) {
-            blocks.push(text_block(&format!(
-                "*Failure*\n{}",
-                lifecycle_field(result)
-            )));
-        }
+    if matches!(kind, RunLifecycleKind::Failed)
+        && let Some(result) = details.result.filter(|value| !value.trim().is_empty())
+    {
+        blocks.push(text_block(&format!(
+            "*Failure*\n{}",
+            lifecycle_field(result)
+        )));
     }
 
     if let Some(pull_request) = details.pull_request {

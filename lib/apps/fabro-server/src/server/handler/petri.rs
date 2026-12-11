@@ -159,12 +159,11 @@ async fn append_records(
     };
     match writer.append(&log, &records).await {
         Ok(()) => {
-            if log == LogId::Coordinator {
-                if let Some((status, failure)) =
+            if log == LogId::Coordinator
+                && let Some((status, failure)) =
                     records.iter().find_map(projection::finished_run_result)
-                {
-                    settle_managed_run_at_finish(&state, id, status, failure);
-                }
+            {
+                settle_managed_run_at_finish(&state, id, status, failure);
             }
             // The records are durable; the projection trails them from here.
             state.petri_projector.signal(id);

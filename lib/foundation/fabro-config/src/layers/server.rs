@@ -70,8 +70,6 @@ pub struct ServerWebLayer {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url:     Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub v2_dir:  Option<String>,
 }
 
 /// `[server.auth]` — cohesive server auth surface.
@@ -100,7 +98,18 @@ pub struct ServerAuthGithubLayer {
 #[serde(deny_unknown_fields)]
 pub struct ServerSandboxLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub providers: Option<ServerSandboxProvidersLayer>,
+    pub providers:      Option<ServerSandboxProvidersLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_processes: Option<ServerHostProcessesLayer>,
+}
+
+/// `[server.sandbox.host_processes]` — whether runs may start host hooks
+/// and `stdio` MCP servers in their worker.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, fabro_macros::Combine)]
+#[serde(deny_unknown_fields)]
+pub struct ServerHostProcessesLayer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 /// `[server.sandbox.providers.<kind>]`, keyed by provider kind. Bundled

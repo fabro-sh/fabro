@@ -591,15 +591,14 @@ async fn run_streaming_turn(
         // The record is taken after the prompt's event barrier, so it holds
         // the whole turn. Persisting it after every turn is what makes the
         // session resumable by another process.
-        if !matches!(result, Ok(Err(pebble_coding_agent::Error::SessionClosed))) {
-            if let Err(err) = state
+        if !matches!(result, Ok(Err(pebble_coding_agent::Error::SessionClosed)))
+            && let Err(err) = state
                 .stores
                 .session_records
                 .put(session_id, run_id, &agent.to_record(), Utc::now())
                 .await
-            {
-                error!(error = %err, session_id = %session_id, "Failed to persist Ask Fabro session record");
-            }
+        {
+            error!(error = %err, session_id = %session_id, "Failed to persist Ask Fabro session record");
         }
         TurnExecutionOutcome { result, output }
     };
@@ -873,13 +872,12 @@ fn canonical_session_model(
     }
     // An aggregator's wire id (`openai/gpt-5.6-sol` on OpenRouter) is matched
     // whole on a pinned provider before its prefix is read as a provider.
-    if let Some(explicit) = explicit_provider.as_ref().filter(|p| eligible.contains(*p)) {
-        if let Some(entry) = catalog
+    if let Some(explicit) = explicit_provider.as_ref().filter(|p| eligible.contains(*p))
+        && let Some(entry) = catalog
             .enabled_provider(explicit.as_str())
             .and_then(|provider| provider.offering(requested))
-        {
-            return Ok((explicit.clone(), entry.model.id().to_string()));
-        }
+    {
+        return Ok((explicit.clone(), entry.model.id().to_string()));
     }
     let model_ref = requested
         .parse::<SettingsModelRef>()
@@ -892,18 +890,19 @@ fn canonical_session_model(
             })?;
             // When the prefixed provider is not ready, the whole string may
             // still be an eligible aggregator's wire id for the same model.
-            if explicit_provider.is_none() && !eligible.contains(&provider) {
-                if let Some(found) = api_model_on_eligible(catalog, requested, eligible) {
-                    return Ok(found);
-                }
+            if explicit_provider.is_none()
+                && !eligible.contains(&provider)
+                && let Some(found) = api_model_on_eligible(catalog, requested, eligible)
+            {
+                return Ok(found);
             }
-            if let Some(explicit) = explicit_provider.as_ref() {
-                if explicit != &provider {
-                    return Err(ApiError::bad_request(format!(
-                        "Session provider pin '{explicit}' conflicts with model reference provider \
+            if let Some(explicit) = explicit_provider.as_ref()
+                && explicit != &provider
+            {
+                return Err(ApiError::bad_request(format!(
+                    "Session provider pin '{explicit}' conflicts with model reference provider \
                          '{provider}'."
-                    )));
-                }
+                )));
             }
             (Some(provider), selector)
         }
@@ -1131,10 +1130,10 @@ fn ask_fabro_stage_summary(
     if let Some(model) = &stage.model {
         let _ = write!(line, ", model {}", model.model_id);
     }
-    if let Some(completion) = &stage.completion {
-        if let Some(reason) = completion.failure_reason.as_deref() {
-            let _ = write!(line, ", reason: {reason}");
-        }
+    if let Some(completion) = &stage.completion
+        && let Some(reason) = completion.failure_reason.as_deref()
+    {
+        let _ = write!(line, ", reason: {reason}");
     }
     line
 }

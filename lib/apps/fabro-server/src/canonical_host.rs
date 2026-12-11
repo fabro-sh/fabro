@@ -107,11 +107,11 @@ fn authority_matches(canonical_url: &Url, request_host: &HeaderValue) -> bool {
 
 fn canonical_authority(canonical_url: &Url) -> Option<String> {
     let mut authority = normalize_host(canonical_url.host_str()?);
-    if let Some(port) = canonical_url.port_or_known_default() {
-        if Some(port) != default_port(canonical_url.scheme()) {
-            authority.push(':');
-            authority.push_str(&port.to_string());
-        }
+    if let Some(port) = canonical_url.port_or_known_default()
+        && Some(port) != default_port(canonical_url.scheme())
+    {
+        authority.push(':');
+        authority.push_str(&port.to_string());
     }
     Some(authority)
 }

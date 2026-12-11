@@ -139,10 +139,10 @@ async fn run_event_loop_inner(
 
         let (ack_json, outcome, action) = process_message(&text, thread_registry);
 
-        if let Some(ack) = ack_json {
-            if let Err(e) = write.send(Message::Text(ack.into())).await {
-                error!("Failed to send Slack Socket Mode ack: {e}");
-            }
+        if let Some(ack) = ack_json
+            && let Err(e) = write.send(Message::Text(ack.into())).await
+        {
+            error!("Failed to send Slack Socket Mode ack: {e}");
         }
 
         match action {

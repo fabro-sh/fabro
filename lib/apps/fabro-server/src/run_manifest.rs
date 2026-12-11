@@ -15,7 +15,8 @@ use fabro_config::{
 use fabro_dot::WorkflowGraph;
 use fabro_github::token_source::{InstallationTokenSource, ResolvedToken};
 use fabro_graphviz::render::apply_direction;
-use fabro_petri::check::Launch;
+use fabro_petri::check::{Admitted, Launch};
+use fabro_petri::host_processes::HostProcess;
 use fabro_petri::run_graph;
 use fabro_petri::runtime::RuntimeSpec;
 use fabro_proc::ProcessError;
@@ -186,11 +187,23 @@ pub(crate) fn prepare_manifest_with_environment_defaults(
 /// What Petri said about a prepared manifest: the display graph when it
 /// admitted the workflow, and every diagnostic, Petri's and Fabro's.
 pub(crate) struct ManifestCheck {
-    pub(crate) graph:       Option<RunGraph>,
-    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) graph:          Option<RunGraph>,
+    pub(crate) diagnostics:    Vec<Diagnostic>,
+    /// What the admitted graphs would start outside the sandbox, for the
+    /// server's `[server.sandbox.host_processes]` policy.
+    pub(crate) host_processes: Vec<HostProcess>,
 }
 
 impl ManifestCheck {
+    /// Add the refusals run creation would give under `server_settings`, so
+    /// a preflight or validation answers as `POST /runs` would.
+    pub(crate) fn refuse_host_processes(&mut self, server_settings: &ServerSettings) {
+        self.diagnostics.extend(host_process_diagnostics(
+            server_settings,
+            &self.host_processes,
+        ));
+    }
+
     pub(crate) fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -223,8 +236,13 @@ pub(crate) fn validate_prepared_manifest(
     )?;
     let checked = petri_check::check(&request, has_ready_provider)?;
     Ok(ManifestCheck {
-        graph:       checked.admitted.as_ref().map(run_graph::run_graph),
-        diagnostics: checked.diagnostics,
+        graph:          checked.admitted.as_ref().map(run_graph::run_graph),
+        diagnostics:    checked.diagnostics,
+        host_processes: checked
+            .admitted
+            .as_ref()
+            .map(Admitted::host_processes)
+            .unwrap_or_default(),
     })
 }
 
@@ -595,6 +613,67 @@ pub(crate) fn sandbox_provider_policy_error(
     }
 }
 
+/// The rule a refused host process is reported under at run creation.
+const HOST_PROCESSES_RULE: &str = "host_processes_disabled";
+
+/// How an operator allows host processes, for every refusal's message.
+const HOST_PROCESSES_OPT_IN: &str =
+    "set `[server.sandbox.host_processes] enabled = true` in the server's settings.toml to allow";
+
+/// What `[server.sandbox.host_processes]` refuses of `processes`: all of
+/// them unless the server enables host processes.
+fn refused_host_processes<'a>(
+    server_settings: &ServerSettings,
+    processes: &'a [HostProcess],
+) -> &'a [HostProcess] {
+    if server_settings.server.sandbox.host_processes.enabled {
+        &[]
+    } else {
+        processes
+    }
+}
+
+/// One error per host process the run would start while
+/// `[server.sandbox.host_processes]` is disabled, for run creation.
+pub(crate) fn host_process_diagnostics(
+    server_settings: &ServerSettings,
+    processes: &[HostProcess],
+) -> Vec<Diagnostic> {
+    refused_host_processes(server_settings, processes)
+        .iter()
+        .map(|process| Diagnostic {
+            rule: HOST_PROCESSES_RULE.to_string(),
+            severity: Severity::Error,
+            message: format!(
+                "{process} would run in the run's worker on the server host, outside the \
+                 sandbox, and host processes are disabled; {HOST_PROCESSES_OPT_IN} it"
+            ),
+            ..Diagnostic::default()
+        })
+        .collect()
+}
+
+/// The launch failure for a run whose admitted graphs start host processes
+/// while `[server.sandbox.host_processes]` is disabled.
+pub(crate) fn host_process_policy_error(
+    server_settings: &ServerSettings,
+    processes: &[HostProcess],
+) -> Option<String> {
+    let refused = refused_host_processes(server_settings, processes);
+    if refused.is_empty() {
+        return None;
+    }
+    let listed = refused
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "host processes are disabled on this server, and the run would start {listed} in its \
+         worker, outside the sandbox; {HOST_PROCESSES_OPT_IN} them"
+    ))
+}
+
 pub(crate) fn configured_sandbox_provider(settings: &RunNamespace) -> SandboxProviderKind {
     settings.environment.provider.clone()
 }
@@ -857,22 +936,21 @@ async fn run_sandbox_check(
     resolved_run: &RunNamespace,
     access: &ProviderAccess,
 ) -> bool {
-    if sandbox_provider.bundled() == Some(BundledProvider::Local) {
-        if let Err(err) = resolved_run
+    if sandbox_provider.bundled() == Some(BundledProvider::Local)
+        && let Err(err) = resolved_run
             .environment
             .local_working_directory(Some(&prepared.source_directory))
-        {
-            checks.push(CheckResult {
-                name:        "Sandbox".into(),
-                status:      CheckStatus::Error,
-                summary:     "failed".into(),
-                details:     vec![CheckDetail::new(format!("Provider: {sandbox_provider}"))],
-                remediation: Some(format!(
-                    "Failed to resolve local environment working directory: {err}"
-                )),
-            });
-            return false;
-        }
+    {
+        checks.push(CheckResult {
+            name:        "Sandbox".into(),
+            status:      CheckStatus::Error,
+            summary:     "failed".into(),
+            details:     vec![CheckDetail::new(format!("Provider: {sandbox_provider}"))],
+            remediation: Some(format!(
+                "Failed to resolve local environment working directory: {err}"
+            )),
+        });
+        return false;
     }
     let health = sandbox_access::provider_health(sandbox_provider, access)
         .await

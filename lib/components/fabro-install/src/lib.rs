@@ -276,16 +276,16 @@ pub fn merge_server_settings(
 }
 
 pub fn write_token_settings(doc: &mut toml::Value) -> Result<()> {
-    if let Some(server) = doc.get_mut("server").and_then(toml::Value::as_table_mut) {
-        if let Some(auth) = server.get_mut("auth").and_then(toml::Value::as_table_mut) {
-            if let Some(methods) = auth.get_mut("methods").and_then(toml::Value::as_array_mut) {
-                methods.retain(|value| value.as_str() != Some("github"));
-                if methods.is_empty() {
-                    methods.push(toml::Value::String("dev-token".to_string()));
-                }
+    if let Some(server) = doc.get_mut("server").and_then(toml::Value::as_table_mut)
+        && let Some(auth) = server.get_mut("auth").and_then(toml::Value::as_table_mut)
+    {
+        if let Some(methods) = auth.get_mut("methods").and_then(toml::Value::as_array_mut) {
+            methods.retain(|value| value.as_str() != Some("github"));
+            if methods.is_empty() {
+                methods.push(toml::Value::String("dev-token".to_string()));
             }
-            auth.remove("github");
         }
+        auth.remove("github");
     }
 
     let github = github_integration_table(doc)?;
@@ -601,15 +601,15 @@ fn rollback_direct_persistence(
 ) -> Vec<String> {
     let mut failures = Vec::new();
 
-    if let Some(write) = settings_write {
-        if let Err(err) = restore_optional_file(write.path, write.previous_contents) {
-            failures.push(err.to_string());
-        }
+    if let Some(write) = settings_write
+        && let Err(err) = restore_optional_file(write.path, write.previous_contents)
+    {
+        failures.push(err.to_string());
     }
-    if let Some(write) = dev_token_write {
-        if let Err(err) = rollback_dev_token_write(write) {
-            failures.push(err.to_string());
-        }
+    if let Some(write) = dev_token_write
+        && let Err(err) = rollback_dev_token_write(write)
+    {
+        failures.push(err.to_string());
     }
 
     failures
@@ -640,17 +640,17 @@ impl InstallPersistencePlan<'_> {
                 })?;
         }
 
-        if let Some(write) = self.dev_token_write.as_ref() {
-            if let Err(err) = write_pending_dev_token(write) {
-                let rollback_failures =
-                    rollback_direct_persistence(self.settings_write.as_ref(), Some(write));
-                let error = direct_persistence_error(err, &rollback_failures);
-                return Err(PersistInstallOutputsError::new(
-                    error,
-                    true,
-                    removed_env_keys,
-                ));
-            }
+        if let Some(write) = self.dev_token_write.as_ref()
+            && let Err(err) = write_pending_dev_token(write)
+        {
+            let rollback_failures =
+                rollback_direct_persistence(self.settings_write.as_ref(), Some(write));
+            let error = direct_persistence_error(err, &rollback_failures);
+            return Err(PersistInstallOutputsError::new(
+                error,
+                true,
+                removed_env_keys,
+            ));
         }
 
         Ok(removed_env_keys)
