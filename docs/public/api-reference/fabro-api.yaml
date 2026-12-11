@@ -13355,7 +13355,7 @@ components:
             - type: "null"
         current_question:
           oneOf:
-            - $ref: "#/components/schemas/RunQuestion"
+            - $ref: "#/components/schemas/InterviewQuestionRecord"
             - type: "null"
         superseded_by:
           type: ["string", "null"]
@@ -14348,17 +14348,6 @@ components:
           type: ["string", "null"]
         primary_repo_link:
           type: ["string", "null"]
-
-    RunQuestion:
-      description: A pending human-in-the-loop question summary.
-      type: object
-      required:
-        - text
-      properties:
-        text:
-          type: string
-          description: Question text.
-          example: Accept or push for another round?
 
     AggregateUsageTotals:
       description: Aggregate usage totals across all runs.

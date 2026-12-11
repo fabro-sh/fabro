@@ -19,8 +19,11 @@ import { runKindIcon } from "@lithos/ui/run-meta";
 import { workflowIcon } from "@lithos/ui/workflow-meta";
 import { Play, Radar, Workflow as WorkflowIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { useState } from "react";
-import { live } from "#data/live.ts";
+import { useMemo, useState } from "react";
+import { SWRConfig } from "swr";
+import type { Viewer } from "#data/live.ts";
+import { toWorkflows, Unauthorized } from "#data/live.ts";
+import { useRuns, useServerName } from "#data/queries.ts";
 import { HomePage } from "#home/home-page.tsx";
 import { RunPage } from "#runs/run-page.tsx";
 import { RunsPage } from "#runs/runs-page.tsx";
@@ -30,14 +33,32 @@ import { StartPage } from "#start/start-page.tsx";
 import { WorkflowPage } from "#workflows/workflow-page.tsx";
 import { WorkflowsPage } from "#workflows/workflows-page.tsx";
 
-export function App(): ReactNode {
-	const { runs, workflows, server } = live();
+// A session that ends while the app is open reloads it onto the sign-in page.
+const swrConfig = {
+	onError: (error: unknown) => {
+		if (error instanceof Unauthorized) window.location.reload();
+	},
+};
+
+export function App({ viewer }: AppProps): ReactNode {
+	return (
+		<SWRConfig value={swrConfig}>
+			<Shell viewer={viewer} />
+		</SWRConfig>
+	);
+}
+
+/** The rail and ⌘K paint at once; the page waits on the runs it lists. */
+function Shell({ viewer }: AppProps): ReactNode {
+	const { data: runs, error } = useRuns(viewer);
+	const workflows = useMemo(() => toWorkflows(runs ?? []), [runs]);
+	const serverName = useServerName();
 	// Home is the first page: #/ and anything unknown land there.
 	const hash = useHash();
 	const route = routeFromHash(hash, routes, "home");
 	// #/runs/:id names one run; its tabs and Pair nest beneath it.
 	const runId = hash.match(/^#\/runs\/([^/?]+)/)?.[1];
-	const run = runs.find((r) => r.id === runId);
+	const run = runs?.find((r) => r.id === runId);
 	const pairing = /^#\/runs\/[^/]+\/pair$/.test(hash);
 	// #/workflows/:id names one workflow; its tabs nest beneath it.
 	const workflowId = hash.match(/^#\/workflows\/([^/?]+)/)?.[1];
@@ -63,6 +84,9 @@ export function App(): ReactNode {
 						onClose={() => rail.setOpen(false)}
 					/>
 					<AppSidebar
+						viewer={viewer}
+						runs={runs ?? []}
+						serverName={serverName}
 						route={route}
 						activeRunId={run?.id ?? null}
 						collapsed={collapsed && rail.isDesktop}
@@ -77,7 +101,7 @@ export function App(): ReactNode {
 					menuOpen={rail.open}
 					onToggleMenu={() => rail.setOpen((open) => !open)}
 					mark={<ProductMark product="fabro" className="size-5" />}
-					scope={server.name}
+					scope={serverName}
 					onSearch={() => setSearchOpen(true)}
 					onStart={() => go(startPage.href)}
 				/>
@@ -118,7 +142,7 @@ export function App(): ReactNode {
 					</CommandGroup>
 					<CommandSeparator />
 					<CommandGroup heading="Runs">
-						{runs
+						{(runs ?? [])
 							.filter((r) => !r.archived)
 							.map((r) => {
 								const Icon = runKindIcon[r.kind];
@@ -143,15 +167,23 @@ export function App(): ReactNode {
 					: "overflow-y-auto"
 			}
 		>
-			{route === "home" ? (
-				<HomePage />
+			{route === "insights" || route === "settings" ? (
+				<NotAvailablePage key={route} title={title} />
+			) : error ? (
+				<EmptyPage title={title} label="Could not load runs">
+					{String(error)}
+				</EmptyPage>
+			) : !runs ? (
+				<EmptyPage title={title} label="Loading" />
+			) : route === "home" ? (
+				<HomePage runs={runs} viewer={viewer} />
 			) : route === "start" ? (
-				<StartPage segment={startSegment} />
+				<StartPage segment={startSegment} workflows={workflows} />
 			) : route === "workflows" ? (
 				workflowId === undefined ? (
-					<WorkflowsPage />
+					<WorkflowsPage workflows={workflows} />
 				) : workflow ? (
-					<WorkflowPage key={workflow.id} workflow={workflow} />
+					<WorkflowPage key={workflow.id} workflow={workflow} runs={runs} />
 				) : (
 					<EmptyPage
 						title="Workflow"
@@ -165,10 +197,8 @@ export function App(): ReactNode {
 						This server has no runs of a workflow named {workflowId}.
 					</EmptyPage>
 				)
-			) : route !== "runs" ? (
-				<NotAvailablePage key={route} title={title} />
 			) : runId === undefined ? (
-				<RunsPage />
+				<RunsPage runs={runs} />
 			) : run && pairing ? (
 				<NotAvailablePage key="pair" title="Pair" />
 			) : run ? (
@@ -184,4 +214,8 @@ export function App(): ReactNode {
 			)}
 		</AppShell>
 	);
+}
+
+interface AppProps {
+	readonly viewer: Viewer;
 }

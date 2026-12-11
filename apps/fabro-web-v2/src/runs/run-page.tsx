@@ -48,7 +48,7 @@ import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { renameRun } from "#data/actions.ts";
 import type { Run } from "#data/live.ts";
-import { live } from "#data/live.ts";
+import { useRunDetail, useRunFiles, useRunOutput } from "#data/queries.ts";
 import { QuestionForm } from "#runs/question-form.tsx";
 import { RunControls, runStamp } from "#runs/run-controls.tsx";
 
@@ -61,6 +61,9 @@ type Tab = "Steps" | "Graph" | "Changes" | "Timeline";
  * renamable title, its phase and facts, and Retry or Cancel; the open
  * question, when the run waits on one; then Steps, Graph, Changes, and
  * Timeline, each at its own URL. #/runs/:id/steps/:stepId opens one step.
+ * The letterhead draws from the run's summary; the tabs wait on its stages
+ * and graph, which load when the page opens, and Changes on its files, which
+ * load when that tab opens.
  */
 export function RunPage({ run }: RunPageProps): ReactNode {
 	const tabs: HashTabs<Tab> = {
@@ -70,13 +73,15 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 	const tab = useHashTab(tabs);
 	const hash = useHash();
 	const openStepId = hash.match(/^#\/runs\/[^/]+\/steps\/([^/?]+)/)?.[1];
-	const { detail } = run;
-	const parsed = useMemo(
-		() => parseDiffFiles(detail.diffFiles),
-		[detail.diffFiles],
-	);
+	const { summary } = run;
+	const output = useRunOutput(run);
+	const detail = useRunDetail(run);
+	// Once Changes has opened, the files stay loaded for the badge.
+	const [changesOpened, setChangesOpened] = useState(tab === "Changes");
+	if (tab === "Changes" && !changesOpened) setChangesOpened(true);
+	const files = useRunFiles(run.id, changesOpened);
+	const parsed = useMemo(() => parseDiffFiles(files.data ?? []), [files.data]);
 	const { additions, deletions } = diffStats(parsed);
-	const workflow = live().workflows.find((w) => w.id === detail.workflow);
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
@@ -88,7 +93,7 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 				className="shrink-0"
 				actions={
 					<span className="flex items-center gap-3">
-						<RunOutputChip run={run} size="boxed" />
+						<RunOutputChip run={{ ...run, output }} size="boxed" />
 						<RunControls run={run} />
 						<RunMenu run={run} />
 					</span>
@@ -99,21 +104,21 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 					trailing={
 						<>
 							<MetaItem icon={Radio} title="Last event">
-								{detail.lastEvent}
+								{summary.lastEvent}
 							</MetaItem>
 							<MetaItem icon={Clock} title="Duration">
-								{detail.duration}
+								{summary.duration}
 							</MetaItem>
-							<Initiator person={detail.startedBy} className="size-6" />
+							<Initiator person={summary.startedBy} className="size-6" />
 						</>
 					}
 				>
 					<Stamp {...runStamp(run)} />
 					<MetaItem icon={FolderGit2} className="text-foreground">
-						{detail.project}
+						{summary.project}
 					</MetaItem>
 					<MetaItem icon={Workflow} className="text-foreground">
-						{workflow?.title ?? detail.workflow}
+						{run.workflowTitle}
 					</MetaItem>
 				</MetaBand>
 				<TabBand
@@ -125,7 +130,7 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 					gutter={narrowGutter}
 					badge={(t) =>
 						t === "Changes" ? (
-							<TabCount count={detail.diffFiles.length} />
+							<TabCount count={files.data?.length ?? run.changedFiles} />
 						) : null
 					}
 				/>
@@ -153,32 +158,45 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 							</Notice>
 						)}
 						<p className="text-2sm text-muted-foreground">{run.goal}</p>
-						<ItemList ordered>
-							{detail.steps.map((step) => (
-								<StepRow
-									key={step.id}
-									step={step}
-									open={
-										step.id === openStepId ||
-										step.status === "blocked" ||
-										step.status === "failed" ||
-										step.status === "running"
-									}
-								/>
-							))}
-						</ItemList>
+						{!detail.data ? (
+							<Pending error={detail.error} />
+						) : (
+							<ItemList ordered>
+								{detail.data.steps.map((step) => (
+									<StepRow
+										key={step.id}
+										step={step}
+										open={
+											step.id === openStepId ||
+											step.status === "blocked" ||
+											step.status === "failed" ||
+											step.status === "running"
+										}
+									/>
+								))}
+							</ItemList>
+						)}
 					</div>
 				)}
-				{tab === "Graph" && (
-					<RunGraph
-						detail={detail}
-						onOpenStep={(stepId) => {
-							window.location.hash = `#/runs/${run.id}/steps/${stepId}`;
-						}}
-					/>
-				)}
+				{tab === "Graph" &&
+					(detail.data ? (
+						<RunGraph
+							detail={detail.data}
+							onOpenStep={(stepId) => {
+								window.location.hash = `#/runs/${run.id}/steps/${stepId}`;
+							}}
+						/>
+					) : (
+						<div className={cn(narrowGutter, "py-8")}>
+							<Pending error={detail.error} />
+						</div>
+					))}
 				{tab === "Changes" &&
-					(parsed.length > 0 ? (
+					(!files.data ? (
+						<div className={cn(narrowGutter, "py-8")}>
+							<Pending error={files.error} />
+						</div>
+					) : parsed.length > 0 ? (
 						<ChangesView
 							key={run.id}
 							files={parsed}
@@ -195,41 +213,54 @@ export function RunPage({ run }: RunPageProps): ReactNode {
 					))}
 				{tab === "Timeline" && (
 					<div className={cn(narrowGutter, "py-8")}>
-						<ItemList ordered>
-							{(detail.timeline ?? []).map((event) => (
-								<li
-									key={event.id}
-									className="flex items-baseline gap-4 px-4 py-3"
-								>
-									<span
-										className={cn(
-											mono,
-											"w-16 shrink-0 text-muted-foreground tabular-nums",
-										)}
+						{!detail.data ? (
+							<Pending error={detail.error} />
+						) : (
+							<ItemList ordered>
+								{(detail.data.timeline ?? []).map((event) => (
+									<li
+										key={event.id}
+										className="flex items-baseline gap-4 px-4 py-3"
 									>
-										{event.at}
-									</span>
-									<span className="min-w-0">
 										<span
 											className={cn(
-												"block font-medium",
-												event.kind === "major" && "text-destructive",
-												event.kind === "minor" && "text-attention",
+												mono,
+												"w-16 shrink-0 text-muted-foreground tabular-nums",
 											)}
 										>
-											{event.title}
+											{event.at}
 										</span>
-										<span className="block text-2sm text-muted-foreground">
-											{event.description}
+										<span className="min-w-0">
+											<span
+												className={cn(
+													"block font-medium",
+													event.kind === "major" && "text-destructive",
+													event.kind === "minor" && "text-attention",
+												)}
+											>
+												{event.title}
+											</span>
+											<span className="block text-2sm text-muted-foreground">
+												{event.description}
+											</span>
 										</span>
-									</span>
-								</li>
-							))}
-						</ItemList>
+									</li>
+								))}
+							</ItemList>
+						)}
 					</div>
 				)}
 			</div>
 		</div>
+	);
+}
+
+/** A tab's place while what it shows loads, or why it could not. */
+function Pending({ error }: { readonly error: unknown }): ReactNode {
+	return error ? (
+		<EmptyState label="Could not load">{String(error)}</EmptyState>
+	) : (
+		<EmptyState label="Loading" />
 	);
 }
 

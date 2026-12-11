@@ -9,18 +9,20 @@ import { gutter, mono, stretchedLink } from "@lithos/ui/styles";
 import { cn } from "@lithos/ui/utils";
 import { Play } from "lucide-react";
 import type { ReactNode } from "react";
-import type { Run } from "#data/live.ts";
-import { live } from "#data/live.ts";
+import type { Run, Viewer } from "#data/live.ts";
+import { stepName } from "#data/live.ts";
+import { useRunGraph, useRunStages, useServerName } from "#data/queries.ts";
 import { QuestionForm } from "#runs/question-form.tsx";
 import { RunControls, runStamp } from "#runs/run-controls.tsx";
 
 /**
  * Home (#/ and #/home): what on this server needs a person, then what is
  * running, then what finished last. A question is answered and a failed run
- * retried right in its row.
+ * retried right in its row. Running and failed runs name their step once
+ * their stages load.
  */
-export function HomePage(): ReactNode {
-	const { runs, server, viewer } = live();
+export function HomePage({ runs, viewer }: HomePageProps): ReactNode {
+	const serverName = useServerName();
 	const current = runs.filter((run) => !run.archived);
 	const waiting = current.filter((run) => run.question);
 	const failed = current.filter(
@@ -40,7 +42,7 @@ export function HomePage(): ReactNode {
 			<DocumentTitle parts={["Home"]} />
 			<PageTitle
 				title={`Welcome, ${viewer.name}`}
-				description={`${server.name} · ${current.length} runs`}
+				description={`${serverName} · ${current.length} runs`}
 				actions={
 					<Button asChild size="page" variant="primary">
 						<a href="#/start">
@@ -69,14 +71,7 @@ export function HomePage(): ReactNode {
 										<QuestionForm run={run} question={run.question} compact />
 									</div>
 								)}
-								{!run.question && (
-									<p
-										className={cn(mono, "truncate pl-7 text-muted-foreground")}
-									>
-										{run.detail.steps.find((s) => s.status === "failed")
-											?.detail?.[0] ?? "The run failed."}
-									</p>
-								)}
+								{!run.question && <FailedStepLine run={run} />}
 							</li>
 						))}
 					</ItemList>
@@ -92,12 +87,7 @@ export function HomePage(): ReactNode {
 					<ItemList>
 						{active.map((run) => (
 							<li key={run.id} className="px-4 py-3">
-								<RunLine
-									run={run}
-									step={
-										run.detail.steps.find((s) => s.status === "running")?.name
-									}
-								/>
+								<RunningRunLine run={run} />
 							</li>
 						))}
 					</ItemList>
@@ -119,6 +109,45 @@ export function HomePage(): ReactNode {
 	);
 }
 
+/** Stage statuses of the step a run is on. */
+const openStatuses: ReadonlySet<string> = new Set(["running", "retrying"]);
+/** Stage statuses of the step a failed run stopped on, open ones included. */
+const stoppedStatuses: ReadonlySet<string> = new Set([
+	...openStatuses,
+	"failed",
+	"cancelled",
+]);
+
+/** The name of the run's last step in one of `statuses`, once its stages and graph load. */
+function useStepName(
+	run: Run,
+	statuses: ReadonlySet<string>,
+): string | undefined {
+	const stages = useRunStages(run.id).data;
+	const graph = useRunGraph(run.id).data;
+	const stage = stages?.findLast((s) => statuses.has(s.status));
+	return stage && graph ? stepName(graph, stage.node_id) : undefined;
+}
+
+/** A running run's line, naming the step it is on. */
+function RunningRunLine({ run }: { readonly run: Run }): ReactNode {
+	return <RunLine run={run} step={useStepName(run, openStatuses)} />;
+}
+
+/** Where a failed run stopped. */
+function FailedStepLine({ run }: { readonly run: Run }): ReactNode {
+	const step = useStepName(run, stoppedStatuses);
+	return (
+		<p className={cn(mono, "truncate pl-7 text-muted-foreground")}>
+			{step
+				? `${step} failed.`
+				: run.lifecycle === "dead"
+					? "The run stopped responding."
+					: "The run failed."}
+		</p>
+	);
+}
+
 /** A run's line in a ledger: its kind, name and project, stamp, and any controls. */
 function RunLine({ run, step, children }: RunLineProps): ReactNode {
 	const KindIcon = runKindIcon[run.kind];
@@ -131,7 +160,7 @@ function RunLine({ run, step, children }: RunLineProps): ReactNode {
 						{run.name}
 					</a>
 				}
-				description={[run.detail.project, step, run.detail.lastEvent]
+				description={[run.summary.project, step, run.summary.lastEvent]
 					.filter(Boolean)
 					.join(" · ")}
 			/>
@@ -145,6 +174,10 @@ function Count({ n }: { readonly n: number }): ReactNode {
 	return <span className={cn(mono, "text-muted-foreground")}>{n}</span>;
 }
 
+interface HomePageProps {
+	readonly runs: readonly Run[];
+	readonly viewer: Viewer;
+}
 interface RunLineProps {
 	readonly run: Run;
 	readonly step?: string | undefined;

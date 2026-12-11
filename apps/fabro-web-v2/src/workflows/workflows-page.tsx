@@ -9,14 +9,12 @@ import { cn } from "@lithos/ui/utils";
 import { workflowIcon, workflowTint } from "@lithos/ui/workflow-meta";
 import type { ReactNode } from "react";
 import type { FabroWorkflow } from "#data/live.ts";
-import { live } from "#data/live.ts";
 
 /**
  * The Workflows index (#/workflows): every workflow this server has run,
  * most-run first, each with its recent outcomes and pass rate.
  */
-export function WorkflowsPage(): ReactNode {
-	const { workflows } = live();
+export function WorkflowsPage({ workflows }: WorkflowsPageProps): ReactNode {
 	return (
 		<div className={cn(gutter, "py-8")}>
 			<DocumentTitle parts={["Workflows"]} />
@@ -71,7 +69,7 @@ function WorkflowRow({
 						{workflow.title}
 					</a>
 				}
-				description={workflow.description}
+				description={workflow.goal}
 			/>
 			<HistoryStrip
 				items={workflow.history.slice(-12)}
@@ -95,4 +93,8 @@ function WorkflowRow({
 			</span>
 		</ItemRow>
 	);
+}
+
+interface WorkflowsPageProps {
+	readonly workflows: readonly FabroWorkflow[];
 }

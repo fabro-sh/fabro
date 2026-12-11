@@ -1,4 +1,3 @@
-// biome-ignore-all lint/style/useNamingConvention: the API shapes below mirror fabro-api.yaml's snake_case fields
 import type { HistoryStripItem } from "@lithos/ui/history-strip";
 import type {
 	DiffFile,
@@ -9,30 +8,39 @@ import type {
 	RunOutput,
 	RunOutputArtifact,
 	RunPerson,
-	RunSize,
+	RunPhase,
 	RunStep,
+	RunSummary,
 	RunTimelineEvent,
 	StepKind,
 	StepStatus,
 } from "@lithos/ui/run-model";
 import type { SidebarRunStatus } from "@lithos/ui/sidebar-runs";
 import type { WorkflowIcon } from "@lithos/ui/workflow-model";
+import type {
+	Run as ApiRun,
+	AuthMeResponse,
+	CommandLogResponse,
+	FileDiff,
+	InterviewQuestionRecord,
+	PaginatedRunList,
+	RunStage,
+	WorkflowSettings,
+} from "@qltysh/fabro-api-client";
 
-// The app's data, read once from this Fabro server's /api/v1 before the app
-// renders (main.tsx), and mapped into the run records lithos-ui's run
-// components draw (@lithos/ui/run-model). Every action reloads the page, so
-// the pages read this snapshot and never refetch.
+// The app's data: what it reads from this Fabro server's /api/v1, and how it
+// maps that into the run records lithos-ui's run components draw
+// (@lithos/ui/run-model). Each page reads only what it shows, through the
+// hooks in queries.ts: lists read the /runs summaries, and a run's stages,
+// graph, and files load when its page opens. Every action reloads the page.
 
-export interface LiveData {
-	/** this Fabro server, as the rail's scope */
-	readonly server: { readonly name: string; readonly version: string };
-	readonly viewer: RunPerson & { readonly email: string };
-	readonly runs: readonly Run[];
-	readonly workflows: readonly FabroWorkflow[];
-	readonly notifications: readonly Notification[];
+/** The signed-in person. */
+export interface Viewer extends RunPerson {
+	readonly login: string;
+	readonly email: string;
 }
 
-/** A run on this server, in lithos-ui's run record plus what Fabro's actions need. */
+/** A run on this server, read from its /runs summary, in lithos-ui's run record plus what Fabro's actions need. */
 export interface Run extends RunHeader {
 	/** the rail group it sits in; archived runs have none */
 	readonly status?: SidebarRunStatus;
@@ -40,6 +48,8 @@ export interface Run extends RunHeader {
 	readonly goal: string;
 	/** the API's lifecycle status kind, such as "running" or "failed" */
 	readonly lifecycle: string;
+	/** the run's phase, read from its lifecycle */
+	readonly phase: RunPhase;
 	/** why a finished run ended, such as "cancelled" */
 	readonly reason?: string;
 	/** the question the run waits on, if any */
@@ -48,22 +58,27 @@ export interface Run extends RunHeader {
 	readonly canRetry: boolean;
 	/** POST /runs/:id/cancel accepts it: the run is in flight */
 	readonly canCancel: boolean;
-	readonly detail: RunDetail;
+	readonly summary: RunSummary;
+	/** its workflow's name, such as "Feature Delivery" */
+	readonly workflowTitle: string;
+	/** the files its diff summary counts, which stay at zero until the run finishes */
+	readonly changedFiles: number;
+	/** the run as /runs returned it */
+	readonly api: ApiRun;
 }
 
-/** A workflow, read from the runs this server has recorded of it. */
+/** A workflow, read from the run summaries this server has recorded of it. */
 export interface FabroWorkflow {
 	/** the workflow's slug, such as "feature-delivery" */
 	readonly id: string;
 	readonly title: string;
 	readonly icon: WorkflowIcon;
-	readonly description: string;
+	/** the goal of its newest run */
+	readonly goal: string;
 	readonly repos: readonly string[];
 	readonly path: string;
-	/** inputs with the value most runs used */
-	readonly inputs: readonly { readonly name: string; readonly value: string }[];
-	/** the graph as written, for RunGraph: every step pending */
-	readonly blueprint: RunDetail;
+	/** its newest run, whose definition START reuses and whose settings and graph describe the workflow */
+	readonly latestRunId: string;
 	readonly runs: number;
 	readonly runs7d: number;
 	readonly medianDuration: string;
@@ -71,6 +86,15 @@ export interface FabroWorkflow {
 	readonly lastRun: string;
 	/** finished runs, oldest first */
 	readonly history: readonly HistoryStripItem[];
+}
+
+/** A workflow as its newest run recorded it: read when its page opens. */
+export interface WorkflowDefinition {
+	readonly description: string;
+	/** inputs with the value its newest run used */
+	readonly inputs: readonly { readonly name: string; readonly value: string }[];
+	/** the graph as written, for RunGraph: every step pending */
+	readonly blueprint: RunDetail;
 }
 
 /** Something waiting on a person, shown in the rail's notifications menu. */
@@ -84,82 +108,6 @@ export interface Notification {
 
 export class Unauthorized extends Error {}
 
-let data: LiveData | undefined;
-
-/** The loaded data; main.tsx loads it before any page module evaluates. */
-export function live(): LiveData {
-	if (!data) throw new Error("live data read before loadLiveData()");
-	return data;
-}
-
-// --- API shapes (the parts of fabro-api.yaml this app reads) ---------------
-
-interface ApiRun {
-	readonly id: string;
-	readonly title: string;
-	readonly goal: string;
-	readonly workflow: {
-		readonly slug: string;
-		readonly graph_name: string | null;
-	};
-	readonly repository: { readonly name: string } | null;
-	readonly created_by: { readonly login?: string } | null;
-	readonly labels: Record<string, string>;
-	readonly lifecycle: {
-		readonly status: { readonly kind: string; readonly reason?: string };
-		readonly archived: boolean;
-	};
-	readonly timestamps: {
-		readonly created_at: string;
-		readonly started_at: string | null;
-		readonly last_event_at: string | null;
-		readonly completed_at: string | null;
-	};
-	readonly timing: { readonly wall_time_ms: number } | null;
-	readonly size: RunSize | null;
-	readonly pull_request: {
-		readonly number?: number;
-		readonly state?: string;
-		readonly merged?: boolean;
-	} | null;
-	readonly current_question: {
-		readonly id: string;
-		readonly text: string;
-		readonly stage: string;
-		readonly question_type: string;
-		/** left out when the question has no options */
-		readonly options?: readonly {
-			readonly key: string;
-			readonly label: string;
-		}[];
-		readonly allow_freeform?: boolean;
-	} | null;
-}
-
-interface ApiStage {
-	readonly id: string;
-	readonly node_id: string;
-	readonly handler: string;
-	readonly status: string;
-	readonly visit: number;
-	readonly started_at: string | null;
-	readonly wall_time_ms: number | null;
-}
-
-interface ApiSettings {
-	readonly workflow: {
-		readonly name: string | null;
-		readonly description: string | null;
-	};
-	readonly run: { readonly inputs: Record<string, unknown> };
-}
-
-interface ApiFile {
-	readonly old_file: { readonly name: string; readonly contents: string };
-	readonly new_file: { readonly name: string; readonly contents: string };
-	readonly change_kind: string;
-}
-
 // --- Fetching ---------------------------------------------------------------
 
 async function request(path: string): Promise<Response> {
@@ -172,14 +120,37 @@ async function request(path: string): Promise<Response> {
 	return res;
 }
 
-const json = async <T>(path: string): Promise<T> =>
+/** GETs an /api/v1 path as JSON. Throws Unauthorized without a session. */
+export const json = async <T>(path: string): Promise<T> =>
 	(await (await request(path)).json()) as T;
 const text = async (path: string): Promise<string> =>
 	(await request(path)).text();
 
+/** Every run on this server, archived included, newest first. */
+export async function fetchRuns(): Promise<ApiRun[]> {
+	const listed: ApiRun[] = [];
+	for (let more = true; more; ) {
+		const page = await json<PaginatedRunList>(
+			`/runs?include_archived=true&page[limit]=100&page[offset]=${listed.length}`,
+		);
+		listed.push(...page.data);
+		more = page.meta.has_more && page.data.length > 0;
+	}
+	return listed;
+}
+
+/** A run's graph as written; an empty graph when the run has no source. */
+export async function fetchGraph(runId: string): Promise<DotGraph> {
+	const source = await text(`/runs/${runId}/graph/source`).catch((error) => {
+		if (error instanceof Unauthorized) throw error;
+		return "digraph {}";
+	});
+	return parseDot(source);
+}
+
 async function stageOutput(runId: string, stageId: string): Promise<string[]> {
 	try {
-		const out = await json<{ bytes_base64: string }>(
+		const out = await json<CommandLogResponse>(
 			`/runs/${runId}/stages/${encodeURIComponent(stageId)}/logs/output`,
 		);
 		const bytes = Uint8Array.from(atob(out.bytes_base64), (c) =>
@@ -193,6 +164,24 @@ async function stageOutput(runId: string, stageId: string): Promise<string[]> {
 		if (error instanceof Unauthorized) throw error;
 		return [];
 	}
+}
+
+/** The output lines of each agent and command stage, by stage id. */
+export async function fetchStageOutputs(
+	runId: string,
+	stages: readonly RunStage[],
+): Promise<ReadonlyMap<string, string[]>> {
+	const outputs = new Map<string, string[]>();
+	await Promise.all(
+		stages
+			.filter(
+				(stage) => stage.handler === "command" || stage.handler === "agent",
+			)
+			.map(async (stage) => {
+				outputs.set(stage.id, await stageOutput(runId, stage.id));
+			}),
+	);
+	return outputs;
 }
 
 // --- DOT: the workflow graph as written -------------------------------------
@@ -210,7 +199,7 @@ interface DotNode {
 	readonly attrs: DotAttrs;
 }
 
-interface DotGraph {
+export interface DotGraph {
 	readonly nodes: Map<string, DotNode>;
 	readonly edges: readonly (readonly [string, string])[];
 	readonly goal?: string | undefined;
@@ -417,11 +406,6 @@ function titleCase(slug: string): string {
 
 // --- Mapping to the lithos records ------------------------------------------
 
-const isFinished = (run: ApiRun) =>
-	!activeKinds.has(run.lifecycle.status.kind) &&
-	run.lifecycle.status.kind !== "blocked" &&
-	!run.current_question;
-
 const activeKinds = new Set([
 	"submitted",
 	"pending",
@@ -434,6 +418,8 @@ const activeKinds = new Set([
 
 /** Run status kinds that ended without succeeding. */
 const unsuccessfulKinds = new Set(["failed", "dead"]);
+
+const terminalKinds = new Set(["succeeded", "failed", "dead"]);
 
 function runKind(slug: string): RunKind {
 	if (/bug|fix/.test(slug)) return "bug";
@@ -451,7 +437,7 @@ function workflowIcon(slug: string): WorkflowIcon {
 	return "rocket";
 }
 
-function stepStatus(stage: ApiStage | undefined, runKind: string): StepStatus {
+function stepStatus(stage: RunStage | undefined, runKind: string): StepStatus {
 	if (!stage) return "pending";
 	switch (stage.status) {
 		case "succeeded":
@@ -471,46 +457,6 @@ function stepStatus(stage: ApiStage | undefined, runKind: string): StepStatus {
 	}
 }
 
-interface Loaded {
-	readonly run: ApiRun;
-	readonly settings: ApiSettings;
-	readonly graph: DotGraph;
-	readonly stages: readonly ApiStage[];
-	readonly outputs: ReadonlyMap<string, string[]>;
-	readonly files: readonly ApiFile[];
-}
-
-async function loadRun(run: ApiRun): Promise<Loaded> {
-	const [settings, source, stages, files] = await Promise.all([
-		json<ApiSettings>(`/runs/${run.id}/settings`),
-		text(`/runs/${run.id}/graph/source`).catch((error) => {
-			if (error instanceof Unauthorized) throw error;
-			return "digraph {}";
-		}),
-		json<{ data: ApiStage[] }>(`/runs/${run.id}/stages`).then((r) => r.data),
-		// Always read the files: the run summary's diff stats stay at zero until
-		// the run finishes, while /files already lists checkpointed changes.
-		// /files reads the run's sandbox, which can be gone for older runs.
-		json<{ data: ApiFile[] }>(`/runs/${run.id}/files`)
-			.then((r) => r.data)
-			.catch((error) => {
-				if (error instanceof Unauthorized) throw error;
-				return [];
-			}),
-	]);
-	const outputs = new Map<string, string[]>();
-	await Promise.all(
-		stages
-			.filter(
-				(stage) => stage.handler === "command" || stage.handler === "agent",
-			)
-			.map(async (stage) => {
-				outputs.set(stage.id, await stageOutput(run.id, stage.id));
-			}),
-	);
-	return { run, settings, graph: parseDot(source), stages, outputs, files };
-}
-
 /** The question a blocked run waits on, with the answers it accepts. */
 export interface OpenQuestion {
 	readonly id: string;
@@ -523,9 +469,7 @@ export interface OpenQuestion {
 	readonly allowFreeform: boolean;
 }
 
-function openQuestion(
-	question: NonNullable<ApiRun["current_question"]>,
-): OpenQuestion {
+function openQuestion(question: InterviewQuestionRecord): OpenQuestion {
 	return {
 		id: question.id,
 		text: question.text,
@@ -539,12 +483,113 @@ function openQuestion(
 	};
 }
 
-const terminalKinds = new Set(["succeeded", "failed", "dead"]);
+export function toViewer(me: AuthMeResponse): Viewer {
+	const name = me.user.name || me.user.login;
+	return {
+		login: me.user.login,
+		name,
+		initials: initials(name),
+		...(me.user.avatarUrl ? { avatar: me.user.avatarUrl } : {}),
+		email: me.user.email ?? "",
+	};
+}
 
-function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
-	const { run, graph, stages, outputs, files } = loaded;
-	const kind = run.lifecycle.status.kind;
-	const lastVisit = new Map<string, ApiStage>();
+/** A run from its /runs summary. */
+export function toRun(run: ApiRun, viewer: Viewer): Run {
+	const { status: runStatus } = run.lifecycle;
+	const kind = runStatus.kind;
+	// Runs from automations and other principals have no login.
+	const login =
+		run.created_by.kind === "user" ? run.created_by.login : undefined;
+	const slug = run.workflow.slug ?? "workflow";
+	const startedBy: RunPerson =
+		!login || login === viewer.login
+			? viewer
+			: { name: login, initials: initials(login) };
+	// The summary links a pull request without its state; the run page reads
+	// whether it merged.
+	const output: RunOutput = run.pull_request
+		? { type: "pr", number: run.pull_request.number, state: "open" }
+		: { type: "branch", name: `fabro/run/${run.id}` };
+	const live = activeKinds.has(kind);
+	const started = run.timestamps.started_at ?? run.timestamps.created_at;
+	const wall = live
+		? Date.now() - Date.parse(started)
+		: (run.timing?.wall_time_ms ?? 0);
+	const blocked = kind === "blocked" || run.current_question !== null;
+	const status: SidebarRunStatus | undefined = run.lifecycle.archived
+		? undefined
+		: blocked
+			? "blocked"
+			: live
+				? "active"
+				: "older";
+	return {
+		id: run.id,
+		name: run.title || run.goal,
+		kind: runKind(slug),
+		output,
+		...(status ? { status } : {}),
+		archived: run.lifecycle.archived,
+		goal: run.goal,
+		lifecycle: kind,
+		phase: unsuccessfulKinds.has(kind)
+			? "failed"
+			: kind === "succeeded"
+				? "complete"
+				: blocked
+					? "blocked"
+					: "running",
+		...("reason" in runStatus ? { reason: runStatus.reason } : {}),
+		question: run.current_question ? openQuestion(run.current_question) : null,
+		canRetry: terminalKinds.has(kind),
+		canCancel: !terminalKinds.has(kind),
+		summary: {
+			project: run.repository?.name ?? "—",
+			workflow: slug,
+			size: run.size,
+			duration: duration(wall),
+			lastEvent: ago(run.timestamps.last_event_at ?? run.timestamps.created_at),
+			startedBy,
+		},
+		workflowTitle:
+			run.workflow.name ?? run.workflow.graph_name ?? titleCase(slug),
+		changedFiles: run.diff?.files_changed ?? 0,
+		api: run,
+	};
+}
+
+/** A step's name: its node's label in the graph, or its id title-cased. */
+export function stepName(graph: DotGraph, nodeId: string): string {
+	return graph.nodes.get(nodeId)?.attrs.label ?? titleCase(nodeId);
+}
+
+/** Why a failed run stopped, when no failed step says so. */
+function stoppedLine(run: Run): string {
+	return run.lifecycle === "dead"
+		? "Run stopped responding"
+		: `Run ended: ${(run.reason ?? "failed").replaceAll("_", " ")}`;
+}
+
+/** A run's files, as the changes view reads them. */
+export function toDiffFiles(files: readonly FileDiff[]): DiffFile[] {
+	return files.map((file) => ({
+		name: file.new_file.name || file.old_file.name,
+		oldContents: file.change_kind === "added" ? null : file.old_file.contents,
+		newContents: file.change_kind === "deleted" ? null : file.new_file.contents,
+	}));
+}
+
+/** A run's steps, graph, and timeline, from its stages, their output, and its graph. */
+export function toRunDetail(
+	run: Run,
+	graph: DotGraph,
+	stages: readonly RunStage[],
+	outputs: ReadonlyMap<string, string[]>,
+): RunDetail {
+	const { api } = run;
+	const kind = run.lifecycle;
+	const lastVisit = new Map<string, RunStage>();
 	for (const stage of stages) {
 		const prior = lastVisit.get(stage.node_id);
 		if (!prior || stage.visit >= prior.visit)
@@ -557,7 +602,7 @@ function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
 		// A finished run skipped the branches it never reached.
 		if (!stage && kind === "succeeded") return [];
 		let detail = stage ? outputs.get(stage.id)?.slice(-6) : undefined;
-		const question = status === "blocked" ? run.current_question : null;
+		const question = status === "blocked" ? api.current_question : null;
 		if (question) {
 			detail = [
 				question.text,
@@ -565,7 +610,7 @@ function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
 			];
 		}
 		if (status === "failed" && detail && detail.length > 1) {
-			// The error line leads, so Home's docket shows why it stopped.
+			// The error line leads, so the failure reads first.
 			detail = [detail[detail.length - 1] as string, ...detail.slice(0, -1)];
 		}
 		return [
@@ -581,55 +626,37 @@ function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
 			},
 		];
 	});
-	// lithos-ui reads a run's phase off its steps, so a run that failed or died
-	// outside any stage, such as while publishing, gets a step that says so.
+	// A run that failed or died outside any stage, such as while publishing,
+	// gets a step that says so.
 	if (unsuccessfulKinds.has(kind) && !steps.some((s) => s.status === "failed"))
 		steps.push({
 			id: "run-stopped",
-			name:
-				kind === "dead"
-					? "Run stopped responding"
-					: `Run ended: ${(run.lifecycle.status.reason ?? "failed").replaceAll("_", " ")}`,
+			name: stoppedLine(run),
 			kind: "check",
 			status: "failed",
 		});
 	const edges = graphEdges(graph, order);
-	const diffFiles: DiffFile[] = files.map((file) => ({
-		name: file.new_file.name || file.old_file.name,
-		oldContents: file.change_kind === "added" ? null : file.old_file.contents,
-		newContents: file.change_kind === "deleted" ? null : file.new_file.contents,
-	}));
 	const branch = `fabro/run/${run.id}`;
-	const pr = run.pull_request;
-	const output: RunOutput =
-		pr?.number !== undefined
-			? {
-					type: "pr",
-					number: pr.number,
-					state: pr.merged || pr.state === "merged" ? "merged" : "open",
-				}
-			: { type: "branch", name: branch };
 	const outputsList: RunOutputArtifact[] =
-		pr?.number !== undefined
+		run.output.type === "pr"
 			? [
 					{
 						kind: "pr",
-						number: pr.number,
-						repo: run.repository?.name ?? "",
-						title: run.title,
-						state: output.type === "pr" ? output.state : "open",
+						number: run.output.number,
+						repo: api.repository?.name ?? "",
+						title: api.title,
+						state: run.output.state,
 						branch,
 					},
 				]
-			: diffFiles.length > 0
+			: run.changedFiles > 0
 				? [{ kind: "branch", name: branch }]
 				: [];
-	const started = run.timestamps.started_at ?? run.timestamps.created_at;
+	const started = api.timestamps.started_at ?? api.timestamps.created_at;
 	const timeline: RunTimelineEvent[] = stages
 		.filter((stage) => stage.handler !== "start" && stage.handler !== "exit")
 		.map((stage) => {
 			const status = stepStatus(stage, kind);
-			const node = graph.nodes.get(stage.node_id);
 			return {
 				id: stage.id,
 				kind:
@@ -638,14 +665,14 @@ function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
 						: status === "blocked"
 							? "minor"
 							: "event",
-				title: node?.attrs.label ?? titleCase(stage.node_id),
+				title: stepName(graph, stage.node_id),
 				description:
 					status === "failed"
 						? "This step failed and the run stopped."
 						: status === "blocked"
 							? "Waiting on a person to answer."
 							: `${stage.handler === "human" ? "Answered" : "Finished"} in ${duration(stage.wall_time_ms)}.`,
-				at: elapsed(started, stage.started_at),
+				at: elapsed(started, stage.started_at ?? null),
 			};
 		});
 	if (kind === "succeeded")
@@ -653,74 +680,97 @@ function toRun(loaded: Loaded, person: (login?: string) => RunPerson): Run {
 			id: "done",
 			kind: "value",
 			title: "Run succeeded",
-			description: `${steps.length} steps passed${diffFiles.length ? `, ${diffFiles.length} files changed` : ""}.`,
-			at: elapsed(started, run.timestamps.completed_at),
+			description: `${steps.length} steps passed${run.changedFiles ? `, ${run.changedFiles} files changed` : ""}.`,
+			at: elapsed(started, api.timestamps.completed_at),
 		});
-	const live = activeKinds.has(kind);
-	const wall = live
-		? Date.now() - Date.parse(started)
-		: (run.timing?.wall_time_ms ?? 0);
-	const status: SidebarRunStatus | undefined = run.lifecycle.archived
-		? undefined
-		: kind === "blocked" || run.current_question
-			? "blocked"
-			: live
-				? "active"
-				: "older";
 	return {
-		id: run.id,
-		name: run.title || run.goal,
-		kind: runKind(run.workflow.slug),
-		output,
-		...(status ? { status } : {}),
-		archived: run.lifecycle.archived,
-		goal: run.goal,
-		lifecycle: kind,
-		...(run.lifecycle.status.reason
-			? { reason: run.lifecycle.status.reason }
-			: {}),
-		question: run.current_question ? openQuestion(run.current_question) : null,
-		canRetry: terminalKinds.has(kind),
-		canCancel: !terminalKinds.has(kind),
-		detail: {
-			project: run.repository?.name ?? "—",
-			workflow: run.workflow.slug,
-			size: run.size ?? "S",
-			duration: duration(wall),
-			lastEvent: ago(run.timestamps.last_event_at ?? run.timestamps.created_at),
-			startedBy: person(run.created_by?.login),
-			steps,
-			...(edges.length > 0 ? { graph: { edges } } : {}),
-			diffFiles,
-			outputs: outputsList,
-			timeline,
-		},
+		...run.summary,
+		steps,
+		...(edges.length > 0 ? { graph: { edges } } : {}),
+		diffFiles: [],
+		outputs: outputsList,
+		timeline,
 	};
 }
 
-function toWorkflows(loaded: readonly Loaded[]): FabroWorkflow[] {
-	const bySlug = new Map<string, Loaded[]>();
-	for (const item of loaded) {
-		const list = bySlug.get(item.run.workflow.slug) ?? [];
-		list.push(item);
-		bySlug.set(item.run.workflow.slug, list);
+/** The workflows this server has run, most-run first, from their runs' summaries. */
+export function toWorkflows(runs: readonly Run[]): FabroWorkflow[] {
+	const bySlug = new Map<string, Run[]>();
+	for (const run of runs) {
+		const list = bySlug.get(run.summary.workflow) ?? [];
+		list.push(run);
+		bySlug.set(run.summary.workflow, list);
 	}
 	const catalog = [...bySlug.entries()].sort(
 		(a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]),
 	);
+	const createdAt = (run: Run) => run.api.timestamps.created_at;
+	const wallMs = (run: Run) => run.api.timing?.wall_time_ms ?? 0;
 	return catalog.map(([slug, items]) => {
 		const newest = [...items].sort((a, b) =>
-			b.run.timestamps.created_at.localeCompare(a.run.timestamps.created_at),
+			createdAt(b).localeCompare(createdAt(a)),
 		);
-		const latest = newest[0] as Loaded;
+		const latest = newest[0] as Run;
 		const repos = [
-			...new Set(items.map((i) => i.run.repository?.name).filter(Boolean)),
+			...new Set(items.map((run) => run.api.repository?.name).filter(Boolean)),
 		] as string[];
-		const order = orderedNodes(latest.graph);
-		const edges = graphEdges(latest.graph, order);
-		const blueprint: RunDetail = {
-			project: repos[0] ?? "—",
-			workflow: slug,
+		const finished = newest.filter(
+			(run) => run.phase === "complete" || run.phase === "failed",
+		);
+		const passed = finished.filter((run) => run.lifecycle === "succeeded");
+		const walls = finished.map(wallMs).sort((a, b) => a - b);
+		const median = walls.length ? walls[Math.floor(walls.length / 2)] : 0;
+		const week = Date.now() - 7 * 86400_000;
+		return {
+			id: slug,
+			title: latest.workflowTitle,
+			icon: workflowIcon(slug),
+			goal: latest.goal,
+			repos,
+			path: `.fabro/workflows/${slug}/workflow.toml`,
+			latestRunId: latest.id,
+			runs: items.length,
+			runs7d: items.filter((run) => Date.parse(createdAt(run)) >= week).length,
+			medianDuration: duration(median),
+			passRate: finished.length
+				? `${Math.round((100 * passed.length) / finished.length)}%`
+				: "—",
+			lastRun: ago(createdAt(latest)),
+			history: [...finished].reverse().map((run) => {
+				const ok = run.lifecycle === "succeeded";
+				const wall = duration(wallMs(run));
+				return {
+					id: run.id,
+					ok,
+					value: Math.max(1, wallMs(run)),
+					label: `${run.api.title}: ${ok ? "passed" : "failed"} in ${wall}`,
+					title: run.name,
+					when: ago(createdAt(run)),
+					detail: wall,
+					href: `#/runs/${run.id}`,
+				};
+			}),
+		};
+	});
+}
+
+/** A workflow's description, inputs, and graph, from its newest run's settings and graph. */
+export function toWorkflowDefinition(
+	workflow: FabroWorkflow,
+	settings: WorkflowSettings,
+	graph: DotGraph,
+): WorkflowDefinition {
+	const order = orderedNodes(graph);
+	const edges = graphEdges(graph, order);
+	return {
+		description: settings.workflow.description ?? graph.goal ?? workflow.goal,
+		inputs: Object.entries(settings.run.inputs ?? {}).map(([name, value]) => ({
+			name,
+			value: String(value),
+		})),
+		blueprint: {
+			project: workflow.repos[0] ?? "—",
+			workflow: workflow.id,
 			size: "S",
 			duration: "0s",
 			lastEvent: "—",
@@ -734,105 +784,13 @@ function toWorkflows(loaded: readonly Loaded[]): FabroWorkflow[] {
 			...(edges.length > 0 ? { graph: { edges } } : {}),
 			diffFiles: [],
 			outputs: [],
-		};
-		// Runs record resolved inputs, overrides included, so the value shown
-		// is the one most runs used.
-		const values = new Map<string, Map<string, number>>();
-		for (const item of items)
-			for (const [name, value] of Object.entries(
-				item.settings.run.inputs ?? {},
-			)) {
-				const counts = values.get(name) ?? new Map<string, number>();
-				counts.set(String(value), (counts.get(String(value)) ?? 0) + 1);
-				values.set(name, counts);
-			}
-		const inputs = [...values.entries()].map(([name, counts]) => ({
-			name,
-			value: [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "",
-		}));
-		const finished = newest.filter((i) => isFinished(i.run));
-		const passed = finished.filter(
-			(i) => i.run.lifecycle.status.kind === "succeeded",
-		);
-		const walls = finished
-			.map((i) => i.run.timing?.wall_time_ms ?? 0)
-			.sort((a, b) => a - b);
-		const median = walls.length ? walls[Math.floor(walls.length / 2)] : 0;
-		const week = Date.now() - 7 * 86400_000;
-		return {
-			id: slug,
-			title:
-				latest.settings.workflow.name ??
-				latest.run.workflow.graph_name ??
-				titleCase(slug),
-			icon: workflowIcon(slug),
-			description:
-				latest.settings.workflow.description ??
-				latest.graph.goal ??
-				latest.run.goal,
-			repos,
-			path: `.fabro/workflows/${slug}/workflow.toml`,
-			inputs,
-			blueprint,
-			runs: items.length,
-			runs7d: items.filter(
-				(i) => Date.parse(i.run.timestamps.created_at) >= week,
-			).length,
-			medianDuration: duration(median),
-			passRate: finished.length
-				? `${Math.round((100 * passed.length) / finished.length)}%`
-				: "—",
-			lastRun: ago(latest.run.timestamps.created_at),
-			history: [...finished].reverse().map((i) => {
-				const ok = i.run.lifecycle.status.kind === "succeeded";
-				const wall = duration(i.run.timing?.wall_time_ms);
-				return {
-					id: i.run.id,
-					ok,
-					value: Math.max(1, i.run.timing?.wall_time_ms ?? 0),
-					label: `${i.run.title}: ${ok ? "passed" : "failed"} in ${wall}`,
-					title: i.run.title || i.run.goal,
-					when: ago(i.run.timestamps.created_at),
-					detail: wall,
-					href: `#/runs/${i.run.id}`,
-				};
-			}),
-		};
-	});
+		},
+	};
 }
 
-/** Reads everything the app shows. Throws Unauthorized without a session. */
-export async function loadLiveData(): Promise<LiveData> {
-	const me = await json<{
-		user: {
-			login: string;
-			name: string | null;
-			email: string | null;
-			avatarUrl: string;
-		};
-	}>("/auth/me");
-	const info = await json<{ version: string }>("/system/info");
-	const listed: ApiRun[] = [];
-	for (let more = true; more; ) {
-		const page = await json<{ data: ApiRun[]; meta: { has_more: boolean } }>(
-			`/runs?include_archived=true&page[limit]=100&page[offset]=${listed.length}`,
-		);
-		listed.push(...page.data);
-		more = page.meta.has_more && page.data.length > 0;
-	}
-	const viewerName = me.user.name || me.user.login;
-	const self: RunPerson = {
-		name: viewerName,
-		initials: initials(viewerName),
-		...(me.user.avatarUrl ? { avatar: me.user.avatarUrl } : {}),
-	};
-	const person = (login?: string): RunPerson =>
-		!login || login === me.user.login
-			? self
-			: { name: login, initials: initials(login) };
-	const loaded = await Promise.all(listed.map(loadRun));
-	const runs = loaded.map((item) => toRun(item, person));
-	const notifications = runs.flatMap((run): Notification[] => {
+/** The runs waiting on an answer, and the failed runs. */
+export function toNotifications(runs: readonly Run[]): Notification[] {
+	return runs.flatMap((run): Notification[] => {
 		if (run.archived) return [];
 		if (run.question)
 			return [
@@ -844,30 +802,16 @@ export async function loadLiveData(): Promise<LiveData> {
 					href: `#/runs/${run.id}`,
 				},
 			];
-		const failed = run.detail.steps.find((s) => s.status === "failed");
-		if (
-			failed &&
-			unsuccessfulKinds.has(run.lifecycle) &&
-			run.reason !== "cancelled"
-		)
+		if (run.phase === "failed" && run.reason !== "cancelled")
 			return [
 				{
 					id: `f-${run.id}`,
 					kind: "failed",
 					title: run.name,
-					detail:
-						failed.id === "run-stopped" ? failed.name : `${failed.name} failed`,
+					detail: stoppedLine(run),
 					href: `#/runs/${run.id}`,
 				},
 			];
 		return [];
 	});
-	data = {
-		server: { name: `Fabro ${info.version}`, version: info.version },
-		viewer: { ...self, email: me.user.email ?? "" },
-		runs,
-		workflows: toWorkflows(loaded),
-		notifications,
-	};
-	return data;
 }
