@@ -482,25 +482,24 @@ impl RunWorkspaces {
         node: &str,
         status: &str,
     ) -> Result<Snapshot, CheckpointError> {
-        if let Site::Host(path) = site {
-            if !fs::try_exists(path).await.unwrap_or(false) {
-                return Err(CheckpointError::WorkspaceMissing {
-                    workspace: workspace.to_string(),
-                    path:      path.clone(),
-                });
-            }
+        if let Site::Host(path) = site
+            && !fs::try_exists(path).await.unwrap_or(false)
+        {
+            return Err(CheckpointError::WorkspaceMissing {
+                workspace: workspace.to_string(),
+                path:      path.clone(),
+            });
         }
         let branched = self.ensure_repository(site).await?;
-        if let Some(existing) = self.find(site, key).await? {
-            if self.head(site).await?.as_deref() == Some(existing.as_str())
-                && self.is_clean(site).await?
-            {
-                return Ok(Snapshot {
-                    sha: existing,
-                    reused: true,
-                    branched,
-                });
-            }
+        if let Some(existing) = self.find(site, key).await?
+            && self.head(site).await?.as_deref() == Some(existing.as_str())
+            && self.is_clean(site).await?
+        {
+            return Ok(Snapshot {
+                sha: existing,
+                reused: true,
+                branched,
+            });
         }
         let mut add = vec![
             "add".to_string(),
@@ -640,10 +639,10 @@ impl RunWorkspaces {
     /// reset can reach it (without a transfer, in a sandbox); a directory
     /// that is gone or is no repository holds none.
     pub async fn has_commit(&self, site: &Site, sha: &str) -> Result<bool, CheckpointError> {
-        if let Site::Host(path) = site {
-            if !fs::try_exists(path).await.unwrap_or(false) {
-                return Ok(false);
-            }
+        if let Site::Host(path) = site
+            && !fs::try_exists(path).await.unwrap_or(false)
+        {
+            return Ok(false);
         }
         if self
             .git_status(site, "rev-parse", &["rev-parse", "--git-dir"])

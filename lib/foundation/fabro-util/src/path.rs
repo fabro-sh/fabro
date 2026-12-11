@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 /// Expand `~/` prefix to the user's home directory.
 pub fn expand_tilde(path: &Path) -> PathBuf {
-    if let Ok(rest) = path.strip_prefix("~") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
+    if let Ok(rest) = path.strip_prefix("~")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
     }
     path.to_path_buf()
 }
@@ -13,10 +13,10 @@ pub fn expand_tilde(path: &Path) -> PathBuf {
 /// Replace the user's home directory prefix with `~` for display.
 /// Returns the path unchanged if it is not under the home directory.
 pub fn contract_tilde(path: &Path) -> PathBuf {
-    if let Some(home) = dirs::home_dir() {
-        if let Ok(rest) = path.strip_prefix(&home) {
-            return Path::new("~").join(rest);
-        }
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return Path::new("~").join(rest);
     }
     path.to_path_buf()
 }

@@ -674,15 +674,15 @@ async fn check_and_print_notice(printer: Printer) -> Result<()> {
     };
     let source = detect_install_source(&current_exe);
 
-    if let Some(state) = UpgradeCheckState::load(&state_path) {
-        if state.is_usable_for(source) {
-            if let Ok(latest) = Version::parse(&state.latest_version) {
-                if latest > current {
-                    print_notice(&current, &latest, source, printer);
-                }
-            }
-            return Ok(());
+    if let Some(state) = UpgradeCheckState::load(&state_path)
+        && state.is_usable_for(source)
+    {
+        if let Ok(latest) = Version::parse(&state.latest_version)
+            && latest > current
+        {
+            print_notice(&current, &latest, source, printer);
         }
+        return Ok(());
     }
 
     let latest = match source {

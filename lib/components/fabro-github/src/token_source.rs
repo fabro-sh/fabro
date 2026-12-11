@@ -375,40 +375,40 @@ impl InstallationTokenSource {
                 let mut cache = cache.lock().await;
                 // Re-check under the lock: a waiter queued behind a minter
                 // finds the fresh token here instead of minting again.
-                if let Some(cached) = cache.as_ref() {
-                    if !cached.token.near_expiry(REFRESH_MARGIN) {
-                        let resolved = cached.resolved(TokenProvenance::Reused {
-                            minted_at:  cached.minted_at,
-                            expires_at: cached.token.expires_at,
-                        });
-                        tracing::debug!(
-                            repo = %self.repo,
-                            generation = cached.generation,
-                            expires_at = %cached.token.expires_at,
-                            "Reusing cached GitHub installation token"
-                        );
-                        return Ok(resolved);
-                    }
+                if let Some(cached) = cache.as_ref()
+                    && !cached.token.near_expiry(REFRESH_MARGIN)
+                {
+                    let resolved = cached.resolved(TokenProvenance::Reused {
+                        minted_at:  cached.minted_at,
+                        expires_at: cached.token.expires_at,
+                    });
+                    tracing::debug!(
+                        repo = %self.repo,
+                        generation = cached.generation,
+                        expires_at = %cached.token.expires_at,
+                        "Reusing cached GitHub installation token"
+                    );
+                    return Ok(resolved);
                 }
                 match self.mint_locked(minter.as_ref(), &mut cache).await {
                     Ok(resolved) => Ok(resolved),
                     Err(err) => {
-                        if let Some(cached) = cache.as_ref() {
-                            if cached.token.valid_token().is_ok() {
-                                tracing::warn!(
-                                    error = %format!("{err:#}"),
-                                    repo = %self.repo,
-                                    generation = cached.generation,
-                                    expires_at = %cached.token.expires_at,
-                                    "GitHub installation token refresh failed; using cached token"
-                                );
-                                let mut resolved = cached.resolved(TokenProvenance::Reused {
-                                    minted_at:  cached.minted_at,
-                                    expires_at: cached.token.expires_at,
-                                });
-                                resolved.refresh_failed = true;
-                                return Ok(resolved);
-                            }
+                        if let Some(cached) = cache.as_ref()
+                            && cached.token.valid_token().is_ok()
+                        {
+                            tracing::warn!(
+                                error = %format!("{err:#}"),
+                                repo = %self.repo,
+                                generation = cached.generation,
+                                expires_at = %cached.token.expires_at,
+                                "GitHub installation token refresh failed; using cached token"
+                            );
+                            let mut resolved = cached.resolved(TokenProvenance::Reused {
+                                minted_at:  cached.minted_at,
+                                expires_at: cached.token.expires_at,
+                            });
+                            resolved.refresh_failed = true;
+                            return Ok(resolved);
                         }
                         Err(err)
                     }

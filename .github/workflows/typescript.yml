@@ -85,6 +85,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
       - run: cargo --locked dev build -- --locked -p fabro-cli --release
       - run: wc -c < target/release/fabro

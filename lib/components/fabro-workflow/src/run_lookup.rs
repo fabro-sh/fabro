@@ -324,10 +324,10 @@ pub fn filter_runs(
                     return false;
                 }
             }
-            if let Some(pattern) = workflow {
-                if !run.workflow_matches(pattern) {
-                    return false;
-                }
+            if let Some(pattern) = workflow
+                && !run.workflow_matches(pattern)
+            {
+                return false;
             }
             for (key, value) in labels {
                 match run.labels().get(key) {
@@ -396,10 +396,10 @@ fn resolve_run_from_infos(runs: &[RunInfo], identifier: &str) -> Result<RunInfo>
         .iter()
         .filter(|run| !run.is_orphan)
         .filter(|run| {
-            if let Some(slug) = run.workflow_slug() {
-                if slug.to_lowercase() == id_lower {
-                    return true;
-                }
+            if let Some(slug) = run.workflow_slug()
+                && slug.to_lowercase() == id_lower
+            {
+                return true;
             }
             [run.workflow_name(), run.workflow_graph_name()]
                 .into_iter()

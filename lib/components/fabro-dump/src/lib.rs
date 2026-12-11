@@ -188,13 +188,12 @@ impl RunDump {
 
     fn add_orphan_notice(&mut self, stage_id: &StageId) {
         let line = format!("notice: artifact stage {stage_id} was not present in run projection\n");
-        if let Some(index) = self.dump_log_index {
-            if let Some(RunDumpContents::Text(text)) =
+        if let Some(index) = self.dump_log_index
+            && let Some(RunDumpContents::Text(text)) =
                 self.entries.get_mut(index).map(|entry| &mut entry.contents)
-            {
-                text.push_str(&line);
-                return;
-            }
+        {
+            text.push_str(&line);
+            return;
         }
         self.dump_log_index = Some(self.entries.len());
         self.entries.push(RunDumpEntry::text("dump.log", line));

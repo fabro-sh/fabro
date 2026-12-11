@@ -156,10 +156,10 @@ pub async fn get_pull_request(
     }
 
     let key = (owner, repo);
-    if let Some(prs) = state.pull_requests.get(&key) {
-        if let Some(pr) = prs.iter().find(|p| p.number == number) {
-            return (StatusCode::OK, Json(pr_to_json(pr))).into_response();
-        }
+    if let Some(prs) = state.pull_requests.get(&key)
+        && let Some(pr) = prs.iter().find(|p| p.number == number)
+    {
+        return (StatusCode::OK, Json(pr_to_json(pr))).into_response();
     }
 
     (
@@ -191,20 +191,20 @@ pub async fn update_pull_request(
     }
 
     let key = (owner, repo);
-    if let Some(prs) = state.pull_requests.get_mut(&key) {
-        if let Some(pr) = prs.iter_mut().find(|p| p.number == number) {
-            if let Some(new_state) = body.get("state").and_then(|v| v.as_str()) {
-                pr.state = new_state.to_string();
-            }
-            if let Some(new_title) = body.get("title").and_then(|v| v.as_str()) {
-                pr.title = new_title.to_string();
-            }
-            if let Some(new_body) = body.get("body").and_then(|v| v.as_str()) {
-                pr.body = new_body.to_string();
-            }
-            pr.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            return (StatusCode::OK, Json(pr_to_json(pr))).into_response();
+    if let Some(prs) = state.pull_requests.get_mut(&key)
+        && let Some(pr) = prs.iter_mut().find(|p| p.number == number)
+    {
+        if let Some(new_state) = body.get("state").and_then(|v| v.as_str()) {
+            pr.state = new_state.to_string();
         }
+        if let Some(new_title) = body.get("title").and_then(|v| v.as_str()) {
+            pr.title = new_title.to_string();
+        }
+        if let Some(new_body) = body.get("body").and_then(|v| v.as_str()) {
+            pr.body = new_body.to_string();
+        }
+        pr.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        return (StatusCode::OK, Json(pr_to_json(pr))).into_response();
     }
 
     (
@@ -236,30 +236,30 @@ pub async fn merge_pull_request(
     }
 
     let key = (owner, repo);
-    if let Some(prs) = state.pull_requests.get_mut(&key) {
-        if let Some(pr) = prs.iter_mut().find(|p| p.number == number) {
-            if pr.state != "open" || !pr.mergeable {
-                return (
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    Json(serde_json::json!({
-                        "message": "Pull request is not mergeable"
-                    })),
-                )
-                    .into_response();
-            }
-            pr.state = "closed".to_string();
-            pr.mergeable = false;
-            pr.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    if let Some(prs) = state.pull_requests.get_mut(&key)
+        && let Some(pr) = prs.iter_mut().find(|p| p.number == number)
+    {
+        if pr.state != "open" || !pr.mergeable {
             return (
-                StatusCode::OK,
+                StatusCode::METHOD_NOT_ALLOWED,
                 Json(serde_json::json!({
-                    "sha": "abc123",
-                    "merged": true,
-                    "message": "Pull Request successfully merged"
+                    "message": "Pull request is not mergeable"
                 })),
             )
                 .into_response();
         }
+        pr.state = "closed".to_string();
+        pr.mergeable = false;
+        pr.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "sha": "abc123",
+                "merged": true,
+                "message": "Pull Request successfully merged"
+            })),
+        )
+            .into_response();
     }
 
     (

@@ -214,14 +214,14 @@ fn configured_model_test_status(
         Ok(report) => {
             // A bulk job names an exact offering. Keep this correlation check;
             // a single selector is resolved exclusively by the server's probe.
-            if let Some(route) = &report.route {
-                if route.provider() != &expected.provider || route.model() != &expected.id {
-                    return (
-                        Color::Red,
-                        format!("error: server tested unexpected offering {route}"),
-                        true,
-                    );
-                }
+            if let Some(route) = &report.route
+                && (route.provider() != &expected.provider || route.model() != &expected.id)
+            {
+                return (
+                    Color::Red,
+                    format!("error: server tested unexpected offering {route}"),
+                    true,
+                );
             }
             probe_status(report)
         }

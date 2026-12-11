@@ -176,10 +176,10 @@ impl SqliteRunStore {
     /// when this owner already holds a handle here, else a new one.
     fn writer(&self, key: &RunKey, owner: OwnerId) -> Arc<dyn RunLogs> {
         let mut live = sync::lock(&self.shared.live);
-        if let Some(handle) = live.get(key).and_then(Weak::upgrade) {
-            if handle.owner.as_ref() == Some(&owner) {
-                return handle;
-            }
+        if let Some(handle) = live.get(key).and_then(Weak::upgrade)
+            && handle.owner.as_ref() == Some(&owner)
+        {
+            return handle;
         }
         let handle = Arc::new(SqliteRunLogs {
             shared: self.shared.clone(),

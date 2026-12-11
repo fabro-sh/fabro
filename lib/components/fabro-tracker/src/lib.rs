@@ -48,14 +48,14 @@ pub(crate) async fn execute_graphql_request(
         .await
         .with_context(|| format!("Failed to parse {provider} GraphQL response"))?;
 
-    if let Some(errors) = response["errors"].as_array() {
-        if !errors.is_empty() {
-            let messages: Vec<&str> = errors
-                .iter()
-                .filter_map(|e| e["message"].as_str())
-                .collect();
-            bail!("{provider} GraphQL errors: {}", messages.join("; "));
-        }
+    if let Some(errors) = response["errors"].as_array()
+        && !errors.is_empty()
+    {
+        let messages: Vec<&str> = errors
+            .iter()
+            .filter_map(|e| e["message"].as_str())
+            .collect();
+        bail!("{provider} GraphQL errors: {}", messages.join("; "));
     }
 
     Ok(response)

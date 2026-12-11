@@ -71,8 +71,8 @@ pub(in crate::server) async fn queue_run_start(
 ) -> Result<(), ApiError> {
     {
         let runs = state.runs.lock().expect("runs lock poisoned");
-        if let Some(managed_run) = runs.get(&id) {
-            if matches!(
+        if let Some(managed_run) = runs.get(&id)
+            && matches!(
                 managed_run.status,
                 RunStatus::Pending { .. }
                     | RunStatus::Runnable
@@ -80,21 +80,21 @@ pub(in crate::server) async fn queue_run_start(
                     | RunStatus::Running
                     | RunStatus::Blocked { .. }
                     | RunStatus::Paused { .. }
-            ) {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    if resume {
-                        "an engine process is still running for this run — cannot resume"
-                    } else if matches!(
-                        managed_run.status,
-                        RunStatus::Pending { .. } | RunStatus::Runnable
-                    ) {
-                        "start has already been requested for this run"
-                    } else {
-                        "an engine process is still running for this run — cannot start"
-                    },
-                ));
-            }
+            )
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                if resume {
+                    "an engine process is still running for this run — cannot resume"
+                } else if matches!(
+                    managed_run.status,
+                    RunStatus::Pending { .. } | RunStatus::Runnable
+                ) {
+                    "start has already been requested for this run"
+                } else {
+                    "an engine process is still running for this run — cannot start"
+                },
+            ));
         }
     }
 
@@ -470,13 +470,11 @@ async fn cancel_run(
         return unmanaged_cancel_response(state.as_ref(), id, actor, pending_control).await;
     };
 
-    if pending_control != Some(RunControlAction::Cancel) {
-        if let Err(err) =
+    if pending_control != Some(RunControlAction::Cancel)
+        && let Err(err) =
             append_control_request(state.as_ref(), id, RunControlAction::Cancel, Some(actor)).await
-        {
-            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                .into_response();
-        }
+    {
+        return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
     }
 
     if let Some(token) = &cancel_token {
@@ -537,13 +535,12 @@ async fn unmanaged_cancel_response(
         )
         .into_response(),
         Ok(Some(RunStatus::Submitted | RunStatus::Pending { .. } | RunStatus::Runnable)) => {
-            if pending_control != Some(RunControlAction::Cancel) {
-                if let Err(err) =
+            if pending_control != Some(RunControlAction::Cancel)
+                && let Err(err) =
                     append_control_request(state, id, RunControlAction::Cancel, Some(actor)).await
-                {
-                    return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-                        .into_response();
-                }
+            {
+                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    .into_response();
             }
             match persist_cancelled_run_status(state, id).await {
                 Ok(()) => run_response(state, id, StatusCode::OK).await,

@@ -875,30 +875,30 @@ async fn list_auth_sessions(
     let now = Utc::now();
     let mut sessions = Vec::new();
 
-    if let Some(key) = state.session_key() {
-        if let Some(session) = read_private_session(&headers, &key) {
-            let issued_at = match session_timestamp(session.iat) {
-                Ok(timestamp) => timestamp,
-                Err(err) => return err.into_response(),
-            };
-            let expires_at = match session_timestamp(session.exp) {
-                Ok(timestamp) => timestamp,
-                Err(err) => return err.into_response(),
-            };
-            sessions.push(AuthSession {
-                id: "browser:current".to_string(),
-                kind: "browser",
-                current: true,
-                provider: session_provider(session.auth_method).to_string(),
-                login: session.login,
-                label: "This browser".to_string(),
-                user_agent: None,
-                created_at: issued_at,
-                last_seen_at: issued_at,
-                expires_at,
-                revocable: false,
-            });
-        }
+    if let Some(key) = state.session_key()
+        && let Some(session) = read_private_session(&headers, &key)
+    {
+        let issued_at = match session_timestamp(session.iat) {
+            Ok(timestamp) => timestamp,
+            Err(err) => return err.into_response(),
+        };
+        let expires_at = match session_timestamp(session.exp) {
+            Ok(timestamp) => timestamp,
+            Err(err) => return err.into_response(),
+        };
+        sessions.push(AuthSession {
+            id: "browser:current".to_string(),
+            kind: "browser",
+            current: true,
+            provider: session_provider(session.auth_method).to_string(),
+            login: session.login,
+            label: "This browser".to_string(),
+            user_agent: None,
+            created_at: issued_at,
+            last_seen_at: issued_at,
+            expires_at,
+            revocable: false,
+        });
     }
 
     let cli_sessions = match state

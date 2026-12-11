@@ -896,12 +896,11 @@ impl RunLogs for SettlingLogs {
 
     async fn append(&self, log: &LogId, records: &[Record]) -> Result<(), StoreError> {
         self.inner.append(log, records).await?;
-        if let Some(run_id) = self.run_id.filter(|_| *log == LogId::Coordinator) {
-            if let Some((status, failure)) =
+        if let Some(run_id) = self.run_id.filter(|_| *log == LogId::Coordinator)
+            && let Some((status, failure)) =
                 records.iter().find_map(projection::finished_run_result)
-            {
-                super::settle_managed_run_at_finish(&self.state, run_id, status, failure);
-            }
+        {
+            super::settle_managed_run_at_finish(&self.state, run_id, status, failure);
         }
         Ok(())
     }

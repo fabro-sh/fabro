@@ -83,11 +83,11 @@ impl RunView {
                     // `routes[0]` is the original route: what the stage was
                     // asked to run on, with its request controls.
                     Progress::FallbackPlan { routes } => {
-                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
-                            if let Some(route) = routes.into_iter().next() {
-                                stage.model = model_ref(Some(&route.provider), &route.model);
-                                stage.provider_used = Some(route.usage());
-                            }
+                        if let Some(stage) = self.stage_of(execution, event.subject.as_ref())
+                            && let Some(route) = routes.into_iter().next()
+                        {
+                            stage.model = model_ref(Some(&route.provider), &route.model);
+                            stage.provider_used = Some(route.usage());
                         }
                     }
                     // The tools a native session was offered, once per
@@ -249,14 +249,13 @@ impl RunView {
                 .saturating_add(agent.totals.descendant_usage());
         }
         // A tool the stage's list names was called, by any of its sessions.
-        if let CodingEvent::ToolCallStarted { tool_name, .. } = &envelope.event {
-            if let Some(tool) = stage
+        if let CodingEvent::ToolCallStarted { tool_name, .. } = &envelope.event
+            && let Some(tool) = stage
                 .agent_tools
                 .iter_mut()
                 .find(|tool| tool.name == *tool_name)
-            {
-                tool.invoked = true;
-            }
+        {
+            tool.invoked = true;
         }
         let is_root = envelope.parent_session_id.is_none();
         #[expect(
@@ -287,31 +286,30 @@ impl RunView {
                 });
             }
             CodingEvent::LlmFirstOutput { kind } => {
-                if let Some(inference) = stage.inference.as_mut() {
-                    if inference.session_id == envelope.session_id {
-                        inference.first_output_at = Some(at);
-                        inference.first_output_kind = Some(*kind);
-                    }
+                if let Some(inference) = stage.inference.as_mut()
+                    && inference.session_id == envelope.session_id
+                {
+                    inference.first_output_at = Some(at);
+                    inference.first_output_kind = Some(*kind);
                 }
             }
             CodingEvent::LlmRetry { .. } => {
-                if let Some(inference) = stage.inference.as_mut() {
-                    if inference.session_id == envelope.session_id {
-                        inference.retries = inference.retries.saturating_add(1);
-                        inference.first_output_at = None;
-                        inference.first_output_kind = None;
-                    }
+                if let Some(inference) = stage.inference.as_mut()
+                    && inference.session_id == envelope.session_id
+                {
+                    inference.retries = inference.retries.saturating_add(1);
+                    inference.first_output_at = None;
+                    inference.first_output_kind = None;
                 }
             }
             CodingEvent::AssistantMessage { model, .. } => {
-                if is_root {
-                    if let Some(provider) = stage
+                if is_root
+                    && let Some(provider) = stage
                         .provider_used
                         .as_ref()
                         .and_then(|used| used.provider.as_deref())
-                    {
-                        stage.model = model_ref(Some(provider), model);
-                    }
+                {
+                    stage.model = model_ref(Some(provider), model);
                 }
                 close_inference(stage, &envelope.session_id, at);
             }

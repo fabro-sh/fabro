@@ -273,8 +273,8 @@ async fn attach_petri_run_with_client(
                 finish_progress(&mut progress_ui, opts.json_output);
                 return Ok(ExitCode::from(code));
             }
-            if petri_stream::question_of(&item).is_some() {
-                if let Some(exit_code) = Box::pin(handle_pending_petri_interview(
+            if petri_stream::question_of(&item).is_some()
+                && let Some(exit_code) = Box::pin(handle_pending_petri_interview(
                     client,
                     run_id,
                     &mut stream,
@@ -285,9 +285,8 @@ async fn attach_petri_run_with_client(
                     printer,
                 ))
                 .await?
-                {
-                    return Ok(exit_code);
-                }
+            {
+                return Ok(exit_code);
             }
         }
 
@@ -653,15 +652,16 @@ fn find_matching_option(response: &str, options: &[InterviewOption]) -> Option<A
             });
         }
     }
-    if let Ok(idx) = trimmed.parse::<usize>() {
-        if idx >= 1 && idx <= options.len() {
-            let opt = &options[idx - 1];
-            return Some(Answer {
-                value:           AnswerValue::Selected(opt.key.clone()),
-                selected_option: Some(opt.clone()),
-                text:            None,
-            });
-        }
+    if let Ok(idx) = trimmed.parse::<usize>()
+        && idx >= 1
+        && idx <= options.len()
+    {
+        let opt = &options[idx - 1];
+        return Some(Answer {
+            value:           AnswerValue::Selected(opt.key.clone()),
+            selected_option: Some(opt.clone()),
+            text:            None,
+        });
     }
     None
 }

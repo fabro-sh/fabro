@@ -117,10 +117,10 @@ fn display_diagnostic_path(path: &str) -> String {
 }
 
 pub(crate) fn relative_path(path: &Path) -> String {
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Ok(rel) = path.strip_prefix(&cwd) {
-            return rel.display().to_string();
-        }
+    if let Ok(cwd) = std::env::current_dir()
+        && let Ok(rel) = path.strip_prefix(&cwd)
+    {
+        return rel.display().to_string();
     }
     tilde_path(path)
 }
@@ -140,10 +140,10 @@ pub(crate) fn format_usd_micros(usd_micros: u64) -> String {
 }
 
 pub(crate) fn tilde_path(path: &Path) -> String {
-    if let Some(home) = dirs::home_dir() {
-        if let Ok(suffix) = path.strip_prefix(&home) {
-            return format!("~/{}", suffix.display());
-        }
+    if let Some(home) = dirs::home_dir()
+        && let Ok(suffix) = path.strip_prefix(&home)
+    {
+        return format!("~/{}", suffix.display());
     }
     path.display().to_string()
 }

@@ -85,15 +85,15 @@ pub(super) fn last_line_truncated(s: &str, max: usize) -> String {
 }
 
 pub(super) fn shorten_path(path: &str, working_directory: Option<&str>) -> String {
-    if let Some(wd) = working_directory {
-        if let Ok(rel) = Path::new(path).strip_prefix(wd) {
-            return rel.display().to_string();
-        }
+    if let Some(wd) = working_directory
+        && let Ok(rel) = Path::new(path).strip_prefix(wd)
+    {
+        return rel.display().to_string();
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Ok(rel) = Path::new(path).strip_prefix(&cwd) {
-            return rel.display().to_string();
-        }
+    if let Ok(cwd) = std::env::current_dir()
+        && let Ok(rel) = Path::new(path).strip_prefix(&cwd)
+    {
+        return rel.display().to_string();
     }
     path.to_string()
 }

@@ -158,11 +158,11 @@ pub fn select<'a>(
     // `provider/model` pins the provider, exactly as the lithos resolver reads
     // it at request time. A slash whose prefix is not a provider (an
     // aggregator's `vendor/model` api id) falls through to plain matching.
-    if let Some((prefix, rest)) = selector.split_once('/') {
-        if let Some(provider) = catalog.enabled_provider(prefix) {
-            let provider = ready_provider(catalog, provider.id(), eligible)?;
-            return resolve_on_provider(catalog, &provider, rest);
-        }
+    if let Some((prefix, rest)) = selector.split_once('/')
+        && let Some(provider) = catalog.enabled_provider(prefix)
+    {
+        let provider = ready_provider(catalog, provider.id(), eligible)?;
+        return resolve_on_provider(catalog, &provider, rest);
     }
     let matches = catalog.offerings_matching(selector);
     if matches.is_empty() {

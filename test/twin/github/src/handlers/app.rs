@@ -23,17 +23,17 @@ pub async fn get_app(State(state): State<SharedState>, headers: HeaderMap) -> im
 
     // Try verifying the JWT against each registered app's public key
     for app in state.apps.values() {
-        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem) {
-            if app_id == app.config.app_id {
-                return (
-                    StatusCode::OK,
-                    Json(serde_json::json!({
-                        "slug": app.config.slug,
-                        "owner": { "login": app.config.owner_login },
-                    })),
-                )
-                    .into_response();
-            }
+        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem)
+            && app_id == app.config.app_id
+        {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "slug": app.config.slug,
+                    "owner": { "login": app.config.owner_login },
+                })),
+            )
+                .into_response();
         }
     }
 
@@ -87,11 +87,11 @@ pub async fn patch_webhook_config(
     // Verify JWT
     let mut authenticated = false;
     for app in state.apps.values() {
-        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem) {
-            if app_id == app.config.app_id {
-                authenticated = true;
-                break;
-            }
+        if let Ok(app_id) = verify_app_jwt(&token, &app.public_key_pem)
+            && app_id == app.config.app_id
+        {
+            authenticated = true;
+            break;
         }
     }
 

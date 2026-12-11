@@ -132,10 +132,10 @@ impl Drop for ProcessOwner {
     fn drop(&mut self) {
         if self.armed {
             #[cfg(unix)]
-            if let Some(group) = self.group {
-                if let Err(error) = kill_group(group) {
-                    tracing::warn!(error_kind = ?error.kind(), "Dropped local process group cleanup failed");
-                }
+            if let Some(group) = self.group
+                && let Err(error) = kill_group(group)
+            {
+                tracing::warn!(error_kind = ?error.kind(), "Dropped local process group cleanup failed");
             }
             // Also covers non-Unix and a failed group signal. Tokio retains
             // direct-child reaping responsibility when Child is dropped.

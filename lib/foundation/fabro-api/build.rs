@@ -19,33 +19,33 @@ fn patch_nullable(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
             // Pattern: oneOf with a {type: "null"} variant
-            if let Some(one_of) = map.get_mut("oneOf") {
-                if let Some(variants) = one_of.as_array_mut() {
-                    let null_idx = variants.iter().position(|v| {
-                        v.get("type").and_then(serde_json::Value::as_str) == Some("null")
-                    });
-                    if let Some(idx) = null_idx {
-                        variants.remove(idx);
-                        if variants.len() == 1 {
-                            // Collapse single-variant oneOf into the schema itself
-                            let mut inner = variants.remove(0);
-                            if inner.get("$ref").is_some() {
-                                inner = serde_json::json!({
-                                    "allOf": [inner],
-                                    "nullable": true,
-                                });
-                            } else {
-                                inner
-                                    .as_object_mut()
-                                    .expect("oneOf collapse should leave an object schema")
-                                    .insert("nullable".to_string(), serde_json::Value::Bool(true));
-                            }
-                            patch_nullable(&mut inner);
-                            *value = inner;
-                            return;
+            if let Some(one_of) = map.get_mut("oneOf")
+                && let Some(variants) = one_of.as_array_mut()
+            {
+                let null_idx = variants.iter().position(|v| {
+                    v.get("type").and_then(serde_json::Value::as_str) == Some("null")
+                });
+                if let Some(idx) = null_idx {
+                    variants.remove(idx);
+                    if variants.len() == 1 {
+                        // Collapse single-variant oneOf into the schema itself
+                        let mut inner = variants.remove(0);
+                        if inner.get("$ref").is_some() {
+                            inner = serde_json::json!({
+                                "allOf": [inner],
+                                "nullable": true,
+                            });
+                        } else {
+                            inner
+                                .as_object_mut()
+                                .expect("oneOf collapse should leave an object schema")
+                                .insert("nullable".to_string(), serde_json::Value::Bool(true));
                         }
-                        map.insert("nullable".to_string(), serde_json::Value::Bool(true));
+                        patch_nullable(&mut inner);
+                        *value = inner;
+                        return;
                     }
+                    map.insert("nullable".to_string(), serde_json::Value::Bool(true));
                 }
             }
 
@@ -55,12 +55,12 @@ fn patch_nullable(value: &mut serde_json::Value) {
                 .and_then(|v| v.as_array())
                 .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("null")));
             if needs_nullable_from_type {
-                if let Some(type_val) = map.get_mut("type") {
-                    if let Some(arr) = type_val.as_array_mut() {
-                        arr.retain(|v| v.as_str() != Some("null"));
-                        if arr.len() == 1 {
-                            *type_val = arr.remove(0);
-                        }
+                if let Some(type_val) = map.get_mut("type")
+                    && let Some(arr) = type_val.as_array_mut()
+                {
+                    arr.retain(|v| v.as_str() != Some("null"));
+                    if arr.len() == 1 {
+                        *type_val = arr.remove(0);
                     }
                 }
                 map.insert("nullable".to_string(), serde_json::Value::Bool(true));

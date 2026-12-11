@@ -54,10 +54,10 @@ pub fn serve_v2(path: &str, headers: &HeaderMap) -> Response {
     if let Some(asset) = fabro_spa::get_v2(&normalized) {
         return asset_response(&normalized, Asset::from_embedded(asset), headers);
     }
-    if accepts_html(headers) {
-        if let Some(asset) = fabro_spa::get_v2("index.html") {
-            return asset_response("index.html", Asset::from_embedded(asset), headers);
-        }
+    if accepts_html(headers)
+        && let Some(asset) = fabro_spa::get_v2("index.html")
+    {
+        return asset_response("index.html", Asset::from_embedded(asset), headers);
     }
     (StatusCode::NOT_FOUND, "Static asset not found").into_response()
 }
@@ -253,10 +253,10 @@ async fn load_asset(path: &str, asset_root: Option<&Path>, dev_disk_only: bool) 
         if let Some(bytes) = read_disk_asset_from_root(root, path).await {
             return Some(Asset::from_vec(bytes));
         }
-    } else if cfg!(debug_assertions) {
-        if let Some(bytes) = read_disk_asset(path).await {
-            return Some(Asset::from_vec(bytes));
-        }
+    } else if cfg!(debug_assertions)
+        && let Some(bytes) = read_disk_asset(path).await
+    {
+        return Some(Asset::from_vec(bytes));
     }
 
     if dev_disk_only {
@@ -345,13 +345,13 @@ fn asset_response(path: &str, asset: Asset, request_headers: &HeaderMap) -> Resp
     // so an ETag would be dead weight.
     let etag = (!content_hashed).then(|| asset_etag(&asset));
 
-    if let Some(etag) = &etag {
-        if if_none_match_matches(request_headers, etag) {
-            let mut response = Response::new(Body::empty());
-            *response.status_mut() = StatusCode::NOT_MODIFIED;
-            apply_cache_headers(response.headers_mut(), cache_control, Some(etag));
-            return response;
-        }
+    if let Some(etag) = &etag
+        && if_none_match_matches(request_headers, etag)
+    {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        apply_cache_headers(response.headers_mut(), cache_control, Some(etag));
+        return response;
     }
 
     let mime = mime_guess::from_path(path).first_or_octet_stream();
@@ -371,10 +371,10 @@ fn apply_cache_headers(headers: &mut HeaderMap, cache_control: &'static str, eta
         header::CACHE_CONTROL,
         HeaderValue::from_static(cache_control),
     );
-    if let Some(etag) = etag {
-        if let Ok(value) = HeaderValue::from_str(etag) {
-            headers.insert(header::ETAG, value);
-        }
+    if let Some(etag) = etag
+        && let Ok(value) = HeaderValue::from_str(etag)
+    {
+        headers.insert(header::ETAG, value);
     }
 }
 

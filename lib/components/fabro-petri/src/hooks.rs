@@ -693,19 +693,16 @@ impl FabroHooks {
                 self.committed(key, &workspace, &snapshot).await;
                 // Only the workspace that owns the run branch publishes it.
                 // Isolated child workspaces must not race to replace its head.
-                if let Some(publisher) = &self.publisher {
-                    if self
+                if let Some(publisher) = &self.publisher
+                    && self
                         .stored_branch()
                         .await?
                         .is_some_and(|branch| branch.workspace.as_deref() == Some(&workspace))
-                    {
-                        if let Err(message) = publisher
-                            .push(&site, &self.workspaces.run_branch(), &snapshot.sha)
-                            .await
-                        {
-                            warn!(run_id = %self.run_id, error = %message, "checkpoint push failed; final publication will retry");
-                        }
-                    }
+                    && let Err(message) = publisher
+                        .push(&site, &self.workspaces.run_branch(), &snapshot.sha)
+                        .await
+                {
+                    warn!(run_id = %self.run_id, error = %message, "checkpoint push failed; final publication will retry");
                 }
                 Ok(Some(Note::new(
                     CHECKPOINT_NOTE,
@@ -1733,28 +1730,28 @@ impl ExecutionHooks for FabroHooks {
                 None
             }
         };
-        if let Some(publisher) = &self.publisher {
-            if finished.status == RunStatus::Success {
-                let publication = publication.ok_or_else(|| {
-                    projection::publish_failure(
-                        "the run has no recorded branch and checkpoint to publish",
-                    )
-                })?;
-                publisher.publish(&publication).await.map_err(|message| {
-                    warn!(
-                        run_id = %self.run_id,
-                        error = %message,
-                        "the run's publication failed"
-                    );
-                    projection::publish_failure(message)
-                })?;
-                info!(
+        if let Some(publisher) = &self.publisher
+            && finished.status == RunStatus::Success
+        {
+            let publication = publication.ok_or_else(|| {
+                projection::publish_failure(
+                    "the run has no recorded branch and checkpoint to publish",
+                )
+            })?;
+            publisher.publish(&publication).await.map_err(|message| {
+                warn!(
                     run_id = %self.run_id,
-                    branch = publication.run_branch,
-                    sha = publication.head_sha,
-                    "run published"
+                    error = %message,
+                    "the run's publication failed"
                 );
-            }
+                projection::publish_failure(message)
+            })?;
+            info!(
+                run_id = %self.run_id,
+                branch = publication.run_branch,
+                sha = publication.head_sha,
+                "run published"
+            );
         }
         if self.inner.requires_run_finalization() {
             self.inner.finalize_run(context, finished).await?;

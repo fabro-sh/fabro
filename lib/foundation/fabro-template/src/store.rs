@@ -273,12 +273,12 @@ where
     ) -> Result<Option<TemplateSource>, TemplateLoadError> {
         let source = self.inner.load(parent, reference)?;
         if let Some(source) = source.as_ref() {
-            if let Some(allowed) = &self.allowed {
-                if !allowed.contains(&source.path) {
-                    return Err(TemplateLoadError::DynamicDependency {
-                        path: source.path.clone(),
-                    });
-                }
+            if let Some(allowed) = &self.allowed
+                && !allowed.contains(&source.path)
+            {
+                return Err(TemplateLoadError::DynamicDependency {
+                    path: source.path.clone(),
+                });
             }
             lock(&self.loaded).insert(source.path.clone());
         }

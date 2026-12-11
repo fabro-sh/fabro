@@ -29,14 +29,14 @@ impl RunView {
         };
         match engine {
             Event::AdmissionDecided { decision, .. } => {
-                if let Admission::Skip { outcome } = decision {
-                    if let Some(stage) = self.stage_of(execution, event.subject.as_ref()) {
-                        stage.state = StageState::Skipped;
-                        stage.completion = Some(StageCompletion {
-                            outcome: StageOutcome::Skipped,
-                            ..completion(&outcome.status, at)
-                        });
-                    }
+                if let Admission::Skip { outcome } = decision
+                    && let Some(stage) = self.stage_of(execution, event.subject.as_ref())
+                {
+                    stage.state = StageState::Skipped;
+                    stage.completion = Some(StageCompletion {
+                        outcome: StageOutcome::Skipped,
+                        ..completion(&outcome.status, at)
+                    });
                 }
             }
             Event::StepStarted { attempt, .. } => {
@@ -95,10 +95,9 @@ impl RunView {
                             stage.handler,
                             Some(StageHandler::Prompt | StageHandler::Agent)
                         )
+                        && let Some(text) = outcome.output.get("text").and_then(Value::as_str)
                     {
-                        if let Some(text) = outcome.output.get("text").and_then(Value::as_str) {
-                            stage.response = Some(text.to_string());
-                        }
+                        stage.response = Some(text.to_string());
                     }
                     // An agent's answer: the `response.<node>` the step wrote
                     // into the run context, as the prompt step writes it.

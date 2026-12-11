@@ -939,22 +939,21 @@ async fn run_sandbox_check(
     resolved_run: &RunNamespace,
     access: &ProviderAccess,
 ) -> bool {
-    if sandbox_provider.bundled() == Some(BundledProvider::Local) {
-        if let Err(err) = resolved_run
+    if sandbox_provider.bundled() == Some(BundledProvider::Local)
+        && let Err(err) = resolved_run
             .environment
             .local_working_directory(Some(&prepared.source_directory))
-        {
-            checks.push(CheckResult {
-                name:        "Sandbox".into(),
-                status:      CheckStatus::Error,
-                summary:     "failed".into(),
-                details:     vec![CheckDetail::new(format!("Provider: {sandbox_provider}"))],
-                remediation: Some(format!(
-                    "Failed to resolve local environment working directory: {err}"
-                )),
-            });
-            return false;
-        }
+    {
+        checks.push(CheckResult {
+            name:        "Sandbox".into(),
+            status:      CheckStatus::Error,
+            summary:     "failed".into(),
+            details:     vec![CheckDetail::new(format!("Provider: {sandbox_provider}"))],
+            remediation: Some(format!(
+                "Failed to resolve local environment working directory: {err}"
+            )),
+        });
+        return false;
     }
     let health = sandbox_access::provider_health(sandbox_provider, access)
         .await

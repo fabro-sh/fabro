@@ -356,11 +356,11 @@ impl RunningServer {
 
 impl Drop for RunningServer {
     fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            if child.try_wait().ok().flatten().is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Some(child) = self.child.as_mut()
+            && child.try_wait().ok().flatten().is_none()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -625,10 +625,10 @@ pub(super) fn stream_names(items: &[serde_json::Value]) -> Vec<String> {
                     kind => kind.to_string(),
                 };
             }
-            if let Some(kind) = item["derived"]["parsed"]["kind"].as_str() {
-                if matches!(kind, "question" | "question_expired") {
-                    return kind.to_string();
-                }
+            if let Some(kind) = item["derived"]["parsed"]["kind"].as_str()
+                && matches!(kind, "question" | "question_expired")
+            {
+                return kind.to_string();
             }
             item["record"]["body"]["event"]
                 .as_str()

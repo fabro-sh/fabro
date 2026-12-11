@@ -14,10 +14,10 @@ pub fn collect_from(package_dir: &Path) -> BuildGitMetadata {
         rerun_paths.push(PathBuf::from(head_path));
     }
 
-    if let Some(head_ref) = git_output(package_dir, ["symbolic-ref", "-q", "HEAD"]) {
-        if let Some(ref_path) = git_output(package_dir, ["rev-parse", "--git-path", &head_ref]) {
-            rerun_paths.push(PathBuf::from(ref_path));
-        }
+    if let Some(head_ref) = git_output(package_dir, ["symbolic-ref", "-q", "HEAD"])
+        && let Some(ref_path) = git_output(package_dir, ["rev-parse", "--git-path", &head_ref])
+    {
+        rerun_paths.push(PathBuf::from(ref_path));
     }
 
     let short_sha = git_output(package_dir, ["rev-list", "-1", "HEAD"])

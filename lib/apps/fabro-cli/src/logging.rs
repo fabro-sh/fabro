@@ -147,10 +147,10 @@ where
         let metadata = event.metadata();
         let mut fields = EventFieldVisitor::default();
         event.record(&mut fields);
-        if !fields.has_field("run_id") {
-            if let Some(run_id) = run_span_id(ctx) {
-                fields.prepend_field("run_id", run_id);
-            }
+        if !fields.has_field("run_id")
+            && let Some(run_id) = run_span_id(ctx)
+        {
+            fields.prepend_field("run_id", run_id);
         }
 
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");

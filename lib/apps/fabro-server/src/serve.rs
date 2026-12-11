@@ -139,16 +139,15 @@ impl HttpConnector for NoProxyReqwestConnector {
     )]
     fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
         let mut builder = object_store_reqwest::Client::builder().no_proxy();
-        if let Some(raw) = options.get_config_value(&object_store::ClientConfigKey::Timeout) {
-            if let Some(duration) = parse_config_duration(&raw) {
-                builder = builder.timeout(duration);
-            }
+        if let Some(raw) = options.get_config_value(&object_store::ClientConfigKey::Timeout)
+            && let Some(duration) = parse_config_duration(&raw)
+        {
+            builder = builder.timeout(duration);
         }
         if let Some(raw) = options.get_config_value(&object_store::ClientConfigKey::ConnectTimeout)
+            && let Some(duration) = parse_config_duration(&raw)
         {
-            if let Some(duration) = parse_config_duration(&raw) {
-                builder = builder.connect_timeout(duration);
-            }
+            builder = builder.connect_timeout(duration);
         }
         let client = builder
             .build()
@@ -855,20 +854,20 @@ where
         }
     });
 
-    if bound_listener.used_random_port_fallback {
-        if let BindRequest::TcpHost(host) = bind_request {
-            warn!(
-                host = %host,
-                preferred_port = DEFAULT_TCP_PORT,
-                "Preferred TCP port unavailable; falling back to a random port"
-            );
-            eprintln!(
-                "{} TCP port {} is unavailable on {}; falling back to a random port.",
-                styles.yellow.apply_to("Warning:"),
-                DEFAULT_TCP_PORT,
-                host
-            );
-        }
+    if bound_listener.used_random_port_fallback
+        && let BindRequest::TcpHost(host) = bind_request
+    {
+        warn!(
+            host = %host,
+            preferred_port = DEFAULT_TCP_PORT,
+            "Preferred TCP port unavailable; falling back to a random port"
+        );
+        eprintln!(
+            "{} TCP port {} is unavailable on {}; falling back to a random port.",
+            styles.yellow.apply_to("Warning:"),
+            DEFAULT_TCP_PORT,
+            host
+        );
     }
 
     on_ready(&bind_addr)?;
@@ -936,10 +935,10 @@ where
         cleanup_handle.abort();
         pull_request_creation_supervisor.abort();
     }
-    if let Err(join_err) = pull_request_creation_supervisor.await {
-        if !join_err.is_cancelled() {
-            warn!(error = %join_err, "Pull request creation supervisor task panicked");
-        }
+    if let Err(join_err) = pull_request_creation_supervisor.await
+        && !join_err.is_cancelled()
+    {
+        warn!(error = %join_err, "Pull request creation supervisor task panicked");
     }
 
     serve_result?;

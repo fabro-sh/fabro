@@ -139,10 +139,8 @@ pub async fn run_events(
         .list_run_stream(&run_id, fetch_after, event_fetch_limit(&raw, first))
         .await
         .map_err(|err| ToolError::from_anyhow(&err))?;
-    if descending {
-        if let Some(after) = raw.after {
-            items.retain(|item| item.stream_seq < after);
-        }
+    if descending && let Some(after) = raw.after {
+        items.retain(|item| item.stream_seq < after);
     }
     filter_items(&mut items, &raw, created_after, created_before);
     if descending {
@@ -225,12 +223,12 @@ fn filter_items(
     if let Some(cutoff) = created_before {
         items.retain(|item| recorded_at(item) <= cutoff);
     }
-    if matches!(params.action, RunEventsAction::Search) {
-        if let Some(query) = params.query.as_deref() {
-            items.retain(|item| {
-                serde_json::to_string(item).is_ok_and(|serialized| serialized.contains(query))
-            });
-        }
+    if matches!(params.action, RunEventsAction::Search)
+        && let Some(query) = params.query.as_deref()
+    {
+        items.retain(|item| {
+            serde_json::to_string(item).is_ok_and(|serialized| serialized.contains(query))
+        });
     }
 }
 

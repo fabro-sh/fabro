@@ -6,7 +6,9 @@ use clap::{Args, ValueEnum};
 
 use super::{PlannedCommand, run_command, shell_arg, spa_refresh, workspace_root};
 
+const RUST_BUILDER_IMAGE: &str = "rust:1.100.1-bookworm";
 const ZIG_VERSION: &str = "0.13.0";
+const CARGO_ZIGBUILD_VERSION: &str = "0.24.1";
 
 #[derive(Debug, Args)]
 pub(crate) struct DockerBuildArgs {
@@ -102,7 +104,7 @@ impl DockerBuildPlan {
         spa_refresh::spa_refresh_root(&self.workspace_root)?;
 
         println!(
-            "Building fabro-cli for {} inside rust:1-bookworm via cargo-zigbuild...",
+            "Building fabro-cli for {} inside {RUST_BUILDER_IMAGE} via cargo-zigbuild...",
             self.arch.target()
         );
         let build_command = self.build_command();
@@ -179,7 +181,7 @@ impl DockerBuildPlan {
             .arg("CARGO_TARGET_DIR=/target")
             .arg("-e")
             .arg("LIBZ_SYS_STATIC=1")
-            .arg("rust:1-bookworm")
+            .arg(RUST_BUILDER_IMAGE)
             .arg("bash")
             .arg("-c")
             .arg(build_script(target, zig_arch))
@@ -196,7 +198,7 @@ impl DockerBuildPlan {
             .arg(format!("fabro-docker-cargo-target-{arch}:/target"))
             .arg("-v")
             .arg(format!("{}:/out", self.context_dir().display()))
-            .arg("rust:1-bookworm")
+            .arg(RUST_BUILDER_IMAGE)
             .arg("cp")
             .arg(format!("/target/{}/release/fabro", self.arch.target()))
             .arg("/out/fabro")
@@ -232,8 +234,8 @@ fn build_script(target: &str, zig_arch: &str) -> String {
          curl -fsSL https://ziglang.org/download/{ZIG_VERSION}/zig-linux-{zig_arch}-{ZIG_VERSION}.tar.xz | tar -xJ -C /opt/zig; \
          fi; \
          export PATH=/opt/cargo-tools/bin:/opt/zig/zig-linux-{zig_arch}-{ZIG_VERSION}:$PATH; \
-         if ! command -v cargo-zigbuild >/dev/null; then \
-         cargo install --locked --root /opt/cargo-tools cargo-zigbuild; \
+         if [ \"$(cargo-zigbuild --version 2>/dev/null)\" != \"cargo-zigbuild {CARGO_ZIGBUILD_VERSION}\" ]; then \
+         cargo install --locked --version {CARGO_ZIGBUILD_VERSION} --root /opt/cargo-tools cargo-zigbuild; \
          fi; \
          rustup target add {target}; \
          cargo zigbuild --locked --release -p fabro-cli --target {target}"

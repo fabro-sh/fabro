@@ -298,13 +298,13 @@ impl StageDisplay {
             counts.0 += 1;
         }
 
-        if let Some(stage) = self.active_stages.get_mut(stage_node_id) {
-            if !stage.has_model {
-                stage.has_model = true;
-                let suffix = format!(" {}", renderer.styles().dim.apply_to(format!("[{model}]")));
-                stage.display_name.push_str(&suffix);
-                stage.spinner.set_message(stage.display_name.clone());
-            }
+        if let Some(stage) = self.active_stages.get_mut(stage_node_id)
+            && !stage.has_model
+        {
+            stage.has_model = true;
+            let suffix = format!(" {}", renderer.styles().dim.apply_to(format!("[{model}]")));
+            stage.display_name.push_str(&suffix);
+            stage.spinner.set_message(stage.display_name.clone());
         }
     }
 

@@ -72,10 +72,10 @@ where
     fn drop(&mut self) {
         self.held_lock.take();
 
-        if let Entry::Occupied(entry) = self.keyed_mutex.mutexes.entry(self.key.clone()) {
-            if std::sync::Arc::strong_count(entry.get()) == 1 {
-                entry.remove();
-            }
+        if let Entry::Occupied(entry) = self.keyed_mutex.mutexes.entry(self.key.clone())
+            && std::sync::Arc::strong_count(entry.get()) == 1
+        {
+            entry.remove();
         }
     }
 }

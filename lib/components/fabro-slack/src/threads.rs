@@ -59,12 +59,11 @@ pub fn parse_thread_reply(payload: &Value) -> Option<(String, String)> {
     let mut text = event["text"].as_str()?.to_string();
     // Strip the @mention prefix from app_mention events (e.g. "<@U123> my answer" →
     // "my answer")
-    if event_type == "app_mention" {
-        if let Some(rest) = text.strip_prefix('<') {
-            if let Some(after_mention) = rest.split_once('>') {
-                text = after_mention.1.trim().to_string();
-            }
-        }
+    if event_type == "app_mention"
+        && let Some(rest) = text.strip_prefix('<')
+        && let Some(after_mention) = rest.split_once('>')
+    {
+        text = after_mention.1.trim().to_string();
     }
     if text.is_empty() {
         return None;
