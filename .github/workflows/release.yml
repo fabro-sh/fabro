@@ -87,10 +87,15 @@ jobs:
 
       - name: Install cargo-zigbuild
         if: matrix.musl
-        uses: taiki-e/install-action@773334c0e05d7e699e4d78234494308223f3a2cf # v2
+        # This pin is newer than the workflow's other install-action steps: its
+        # manifest carries the SHA-256 of cargo-zigbuild 0.24.1.
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           # Handles the Cortex-A53 linker flag on aarch64-linux-musl.
           tool: cargo-zigbuild@0.24.1
+          # Fail if the pin has no checksum for this version, instead of
+          # installing it unverified through cargo-binstall.
+          fallback: none
 
       - uses: taiki-e/install-action@773334c0e05d7e699e4d78234494308223f3a2cf # nextest
 
