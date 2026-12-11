@@ -44,13 +44,13 @@ fn request(
         Launch::default(),
         &runtime,
     );
+    let seconds: u64 = budget
+        .strip_suffix('s')
+        .and_then(|seconds| seconds.parse().ok())
+        .expect("a budget in whole seconds");
     assert_eq!(
         graphs.graph.policy.stall_timeout,
-        if budget == "0s" {
-            None
-        } else {
-            Some(Duration::from_secs(1))
-        }
+        (seconds > 0).then(|| Duration::from_secs(seconds))
     );
     run_request(
         "stall",
@@ -318,13 +318,16 @@ async fn pending_question_parks_the_clock_and_answer_gets_a_full_budget() {
 
 #[tokio::test]
 async fn streaming_model_activity_in_child_branches_refreshes_the_budget() {
+    // Petri records streamed text a block at a time, at least once a second,
+    // so a one-second budget can lapse between blocks. Two seconds still
+    // ends well before the three-second stream does.
     case(r#"
         fan [shape=component]
         a [shape=box, prompt="Reply briefly", model="test/model", timeout="10s", project_memory=false]
         b [shape=box, prompt="Reply briefly", model="test/model", timeout="10s", project_memory=false]
         join [shape=tripleoctagon]
         start -> fan; fan -> a; fan -> b; a -> join; b -> join; join -> exit
-    "#, "1s", RuntimeSpec { model_client: Some(slow_stream::client()), ..RuntimeSpec::default() }, RunStatus::Success).await;
+    "#, "2s", RuntimeSpec { model_client: Some(slow_stream::client()), ..RuntimeSpec::default() }, RunStatus::Success).await;
 }
 
 #[tokio::test]
