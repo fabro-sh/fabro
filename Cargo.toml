@@ -10,7 +10,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "0.444.0-nightly.0"
+version = "0.445.0-nightly.0"
 license = "MIT"
 
 [workspace.dependencies]
