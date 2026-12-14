@@ -44,14 +44,7 @@ fn request(
         Launch::default(),
         &runtime,
     );
-    let seconds: u64 = budget
-        .strip_suffix('s')
-        .and_then(|seconds| seconds.parse().ok())
-        .expect("a budget in whole seconds");
-    assert_eq!(
-        graphs.graph.policy.stall_timeout,
-        (seconds > 0).then(|| Duration::from_secs(seconds))
-    );
+    assert_eq!(graphs.graph.policy.stall_timeout, seconds(budget));
     run_request(
         "stall",
         root,
@@ -60,6 +53,15 @@ fn request(
         runtime,
         no_questions(Arc::new(Silent)),
     )
+}
+
+/// The stall budget a case's `stall_timeout` admits; `None` for `0s`.
+fn seconds(budget: &str) -> Option<Duration> {
+    let seconds = budget
+        .strip_suffix('s')
+        .and_then(|seconds| seconds.parse().ok())
+        .expect("a budget in whole seconds");
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 async fn stall_reason(store: &MemoryRunStore) -> Option<CancelReason> {
@@ -124,7 +126,8 @@ async fn case(body: &str, budget: &str, runtime: RuntimeSpec, expected: RunStatu
         };
         assert!(message.contains("stall timeout: 1000 ms"), "{message}");
     } else {
-        assert!(started.elapsed() > Duration::from_secs(1));
+        // Outliving the budget shows activity refreshed it.
+        assert!(started.elapsed() > seconds(budget).unwrap_or(Duration::from_secs(1)));
         assert_eq!(stall_reason(&store).await, None);
     }
     assert_no_tasks().await;
@@ -318,9 +321,9 @@ async fn pending_question_parks_the_clock_and_answer_gets_a_full_budget() {
 
 #[tokio::test]
 async fn streaming_model_activity_in_child_branches_refreshes_the_budget() {
-    // Petri records streamed text a block at a time, at least once a second,
-    // so a one-second budget can lapse between blocks. Two seconds still
-    // ends well before the three-second stream does.
+    // Petri records streamed text once a block has been held for a second,
+    // so activity can be about 1.2 s apart at this stream's 200 ms
+    // fragments. A 2 s budget still sits under the 3 s each branch streams.
     case(r#"
         fan [shape=component]
         a [shape=box, prompt="Reply briefly", model="test/model", timeout="10s", project_memory=false]
