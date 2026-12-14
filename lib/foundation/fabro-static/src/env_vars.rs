@@ -34,6 +34,9 @@ impl EnvVars {
     pub const FABRO_STORAGE_ROOT: &'static str = "FABRO_STORAGE_ROOT";
     pub const FABRO_SUPPRESS_OPEN_BROWSER: &'static str = "FABRO_SUPPRESS_OPEN_BROWSER";
     pub const FABRO_TELEMETRY: &'static str = "FABRO_TELEMETRY";
+    /// A PostgreSQL server URL that makes database test fixtures run on
+    /// PostgreSQL instead of SQLite (`fabro_db::test_support`).
+    pub const FABRO_TEST_DATABASE_URL: &'static str = "FABRO_TEST_DATABASE_URL";
     pub const FABRO_TEST_IN_MEMORY_STORE: &'static str = "FABRO_TEST_IN_MEMORY_STORE";
     pub const FABRO_TEST_DISABLE_SPA_ASSETS: &'static str = "FABRO_TEST_DISABLE_SPA_ASSETS";
     pub const FABRO_TEST_MODE: &'static str = "FABRO_TEST_MODE";
@@ -236,6 +239,7 @@ mod tests {
             EnvVars::FABRO_STORAGE_ROOT,
             EnvVars::FABRO_SUPPRESS_OPEN_BROWSER,
             EnvVars::FABRO_TELEMETRY,
+            EnvVars::FABRO_TEST_DATABASE_URL,
             EnvVars::FABRO_TEST_IN_MEMORY_STORE,
             EnvVars::FABRO_TEST_DISABLE_SPA_ASSETS,
             EnvVars::FABRO_TEST_MODE,
