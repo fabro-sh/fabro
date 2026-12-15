@@ -93,7 +93,7 @@ futures-util = "0.3"
 # Freeze the old sandbox API at tag v2.1 for this workspace and downstream users.
 # Fabro, Petri, and Pebble must all use this exact rev so Cargo has one source.
 # Lift the manifest pin and workflow safeguards together when all three move
-# to the new API; see .github/workflows/internal-deps.yml.
+# to the new API; see bin/agent/update-internal-deps.
 sandbox-driver = { git = "https://github.com/lithoscomputer/sandbox-driver", rev = "1da4959f6890a1c80adaef5240d333110d5b89f6" }
 sandbox-driver-protocol = { git = "https://github.com/lithoscomputer/sandbox-driver", rev = "1da4959f6890a1c80adaef5240d333110d5b89f6" }
 sandbox-driver-host = { git = "https://github.com/lithoscomputer/sandbox-driver", rev = "1da4959f6890a1c80adaef5240d333110d5b89f6" }
