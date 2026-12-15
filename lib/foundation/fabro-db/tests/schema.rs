@@ -603,15 +603,15 @@ async fn insert_variable(db: &TestDatabase, name: &str) -> Outcome {
 async fn secrets_take_env_style_names_or_absolute_file_paths() -> anyhow::Result<()> {
     let db = TestDatabase::new().await;
 
-    for (name, secret_type) in [
+    for (name, kind) in [
         ("GITHUB_TOKEN", "token"),
         ("_oauth_2", "oauth"),
         ("GITHUB_APP_PRIVATE_KEY", "file"),
         ("/home/user/.config/key.pem", "file"),
     ] {
-        insert_secret(&db, name, secret_type).await?;
+        insert_secret(&db, name, kind).await?;
     }
-    for (name, secret_type) in [
+    for (name, kind) in [
         ("1TOKEN", "token"),
         ("BAD-TOKEN", "oauth"),
         ("relative/key.pem", "file"),
@@ -621,20 +621,20 @@ async fn secrets_take_env_style_names_or_absolute_file_paths() -> anyhow::Result
         ("TOKEN", "password"),
     ] {
         assert!(
-            insert_secret(&db, name, secret_type).await.is_err(),
-            "secret must be rejected: {name:?} as {secret_type}"
+            insert_secret(&db, name, kind).await.is_err(),
+            "secret must be rejected: {name:?} as {kind}"
         );
     }
     Ok(())
 }
 
-async fn insert_secret(db: &TestDatabase, name: &str, secret_type: &str) -> Outcome {
+async fn insert_secret(db: &TestDatabase, name: &str, kind: &str) -> Outcome {
     db.query(
         "INSERT INTO secrets (name, secret_type, value, created_at, updated_at) \
          VALUES ($1, $2, 'value', '2026-06-30T00:00:00Z', '2026-06-30T00:00:00Z')",
     )
     .bind(name)
-    .bind(secret_type)
+    .bind(kind)
     .execute()
     .await
 }
