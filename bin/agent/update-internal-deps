@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Moves Cargo.lock to the current main of each eligible internal library with
+# `cargo update -p`, keeps sandbox-driver at tag v2.1, and prints a Markdown
+# table of the repositories whose locked commit moved. When one moved, it also
+# installs the sandbox-driver plugin executables and pulls the Docker images
+# the suite runs, so `cargo nextest run --locked --workspace --profile ci` can
+# test the new lock. When nothing moved, it restores Cargo.lock and exits 3.
+#
+# The nightly "Internal dependencies" Amp thread runs this; anyone can run it.
+#
+# sandbox-driver is excluded from updates to main: its main is becoming
+# new-API-only, so Cargo.toml pins tag v2.1 by revision (sandbox_driver_pin),
+# the last commit with the old API that Fabro, Petri, and Pebble use. Lift the
+# pin once all three are ported to the new API and switch together: restore
+# branch = "main" in all three manifests, add sandbox-driver back to
+# internal_crates, and remove the explicit re-pin and the pin check.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$repo_root"
+
+sandbox_driver_pin=1da4959f6890a1c80adaef5240d333110d5b89f6 # tag v2.1
+# One package per internal repository: updating one package from a Git
+# repository moves every package from that repository. daytona-sdk comes
+# through sandbox-driver, but its repository is separate, so it moves on its own.
+internal_crates=(pebble-agent petri-runtime lithos-llm twin-openai daytona-sdk)
+
+before="$(mktemp)"
+trap 'rm -f "$before"' EXIT
+cp Cargo.lock "$before"
+
+args=()
+for crate in "${internal_crates[@]}"; do
+  args+=(-p "$crate")
+done
+cargo update "${args[@]}" >&2
+# Retain the explicit re-pin as a safeguard alongside the manifest revision.
+# The check below must still reject a transitive dependency that introduces a
+# different source.
+cargo update -p sandbox-driver --precise "$sandbox_driver_pin" >&2
+
+# A Petri or Pebble main that names sandbox-driver differently would add a
+# second copy to the lock instead of moving the pinned one.
+sources="$(grep -o 'git+https://github.com/lithoscomputer/sandbox-driver[^"]*' Cargo.lock | sort -u)"
+if [ "$(wc -l <<<"$sources")" -ne 1 ] || [ "${sources##*#}" != "$sandbox_driver_pin" ]; then
+  echo "error: Cargo.lock must lock sandbox-driver only at tag v2.1 ($sandbox_driver_pin), but locks: $sources" >&2
+  exit 1
+fi
+
+summary="$(python3 - "$before" Cargo.lock <<'PY'
+import re
+import sys
+import tomllib
+
+SOURCE = re.compile(r"git\+https://github\.com/([^?#]+?)(?:\.git)?\?[^#]*#([0-9a-f]+)$")
+
+def commits(path):
+    found = {}
+    with open(path, "rb") as lock:
+        for package in tomllib.load(lock).get("package", []):
+            match = SOURCE.match(package.get("source", ""))
+            if match:
+                found.setdefault(match[1], set()).add(match[2])
+    return found
+
+before, after = commits(sys.argv[1]), commits(sys.argv[2])
+rows = []
+for repo in sorted(set(before) | set(after)):
+    old, new = sorted(before.get(repo, ())), sorted(after.get(repo, ()))
+    if old == new:
+        continue
+    if len(old) == 1 and len(new) == 1:
+        moved = f"[`{old[0][:7]}...{new[0][:7]}`](https://github.com/{repo}/compare/{old[0]}...{new[0]})"
+    else:
+        moved = " ".join(f"`{c[:7]}`" for c in old) + " -> " + " ".join(f"`{c[:7]}`" for c in new)
+    rows.append(f"| `{repo}` | {moved} |")
+if rows:
+    print("| Repository | Commits |\n|---|---|")
+    print("\n".join(rows))
+PY
+)"
+
+# Only a moved internal commit counts: `cargo update` can also rewrite
+# unrelated entries of a lock that `--locked` accepts.
+if [ -z "$summary" ]; then
+  cp "$before" Cargo.lock
+  echo "Cargo.lock already locks every eligible internal main; nothing to do." >&2
+  exit 3
+fi
+
+# Every Petri run takes its scope through a sandbox-driver plugin executable
+# that Petri finds on PATH: `sandbox-driver-host` for the `local` provider,
+# `sandbox-driver-docker` for `docker`. Install them at the locked commit, so
+# the plugins and the in-process driver are one build.
+rev="$(cargo metadata --locked --format-version 1 |
+  jq -r '.packages[] | select(.name == "sandbox-driver") | .source' | sed 's/.*#//' | sort -u)"
+[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+installed="$(cargo install --list | grep -F "sandbox-driver-host" || true)"
+if ! grep -q "$rev" <<<"$installed" || ! command -v sandbox-driver-docker >/dev/null; then
+  cargo install --locked --git https://github.com/lithoscomputer/sandbox-driver --rev "$rev" \
+    sandbox-driver-host sandbox-driver-docker >&2
+fi
+
+# The images the suite's Docker tests run; see rust.yml.
+backend="$(dirname "$(cargo metadata --locked --format-version 1 |
+  jq -r '.packages[] | select(.name == "petri-executor-sandbox") | .manifest_path')")/src/backend.rs"
+pin="$(sed -n 's/^const RUNNER_PIN: &str = "\([0-9a-f]*\)";$/\1/p' "$backend")"
+test -n "$pin"
+docker pull -q "ghcr.io/lithoscomputer/ubuntu-24.04:slim-$pin" >&2
+docker pull -q ghcr.io/lithoscomputer/ubuntu-22.04:slim >&2
+
+echo "$summary"
