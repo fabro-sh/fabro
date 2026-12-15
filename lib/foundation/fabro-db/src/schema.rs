@@ -37,7 +37,7 @@ const SQLX_VERSIONS: [i64; 21] = [
 /// last one that runs them, for the error that sends an older database
 /// through one of them first.
 const FIRST_COMPLETE_SQLX_RELEASE: &str = "0.369.0";
-const LAST_SQLX_RELEASE: &str = "0.444.0";
+const LAST_SQLX_RELEASE: &str = "0.447.0";
 
 /// The legacy ledger [`stamp_sqlx_database`] writes for sqly to adopt. sqly
 /// cannot read `_sqlx_migrations` itself: sqlx stores a binary checksum and
@@ -115,9 +115,16 @@ pub(crate) async fn stamp_sqlx_database(
              so a different Fabro build migrated it"
         );
     }
+    if let Some((failed, _)) = recorded.iter().find(|(_, success)| !*success) {
+        bail!(
+            "sqlx migration {failed} failed partway under an earlier Fabro release. Repair the \
+             database as that release's error describes, start a Fabro release from \
+             {FIRST_COMPLETE_SQLX_RELEASE} through {LAST_SQLX_RELEASE} on it once to finish its \
+             migrations, then start this release again"
+        );
+    }
     let applied = recorded
         .iter()
-        .filter(|(_, success)| *success)
         .map(|(version, _)| *version)
         .collect::<Vec<_>>();
     if applied != SQLX_VERSIONS {
@@ -146,9 +153,13 @@ pub(crate) async fn stamp_sqlx_database(
     )
     .execute()
     .await?;
+    // Processes starting at once can each get here before any of them has
+    // adopted the baseline, and adoption requires every copy of the row to
+    // match the first one adopted. So applied_at is taken from the database,
+    // the time sqlx finished its last migration, not from the clock.
     tx.query(
         "INSERT INTO _fabro_sqlx_baseline (version, description, checksum, applied_at)
-         VALUES ($1, $2, $3, CAST(CURRENT_TIMESTAMP AS TEXT))
+         SELECT $1, $2, $3, CAST(installed_on AS TEXT) FROM _sqlx_migrations WHERE version = $1
          ON CONFLICT (version) DO NOTHING",
     )
     .bind(baseline.version())

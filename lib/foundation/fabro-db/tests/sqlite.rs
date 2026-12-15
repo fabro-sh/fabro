@@ -85,6 +85,12 @@ async fn migrate_stamps_a_database_the_sqlx_migrations_built() -> anyhow::Result
     )
     .execute(database.pool())
     .await?;
+    sqlx::query(
+        "UPDATE _sqlx_migrations SET installed_on = '2026-09-18 12:00:00' \
+         WHERE version = 2026091803",
+    )
+    .execute(database.pool())
+    .await?;
     let before = schema(database.pool()).await?;
 
     database.migrate().await?;
@@ -100,6 +106,13 @@ async fn migrate_stamps_a_database_the_sqlx_migrations_built() -> anyhow::Result
         .await?;
     assert_eq!(kept, 1);
     assert!(!table_exists(database.pool(), "_fabro_sqlx_baseline").await?);
+    // Processes stamping at once must all write the same ledger row, so it
+    // records when sqlx finished, not when this process got there.
+    let applied_at: String =
+        sqlx::query_scalar("SELECT applied_at FROM _sqly_migrations WHERE namespace = 'fabro'")
+            .fetch_one(database.pool())
+            .await?;
+    assert_eq!(applied_at, "2026-09-18 12:00:00");
     assert!(
         !fabro_db::pre_migration_snapshot_path(&db_path).exists(),
         "stamping changes no schema, so it takes no snapshot"
@@ -117,14 +130,16 @@ async fn migrate_stamps_a_database_the_sqlx_migrations_built() -> anyhow::Result
 #[tokio::test]
 async fn migrate_refuses_a_database_older_releases_left_short_of_the_baseline() -> anyhow::Result<()>
 {
-    for (case, damage) in [
+    for (case, damage, expected) in [
         (
             "missing the last migration",
             "DELETE FROM _sqlx_migrations WHERE version = 2026091803",
+            "(20 of 21 schema migrations applied)",
         ),
         (
             "with a failed migration",
             "UPDATE _sqlx_migrations SET success = FALSE WHERE version = 2026082803",
+            "sqlx migration 2026082803 failed partway",
         ),
     ] {
         let dir = tempfile::tempdir()?;
@@ -138,8 +153,7 @@ async fn migrate_refuses_a_database_older_releases_left_short_of_the_baseline() 
             .expect_err("a database without all 21 sqlx migrations must be refused");
         let rendered = format!("{error:#}");
         assert!(
-            rendered.contains("(20 of 21 schema migrations applied)")
-                && rendered.contains("from 0.369.0 through 0.444.0"),
+            rendered.contains(expected) && rendered.contains("from 0.369.0 through 0.447.0"),
             "{case}: {rendered}"
         );
         assert_eq!(schema(database.pool()).await?, before, "{case}");
