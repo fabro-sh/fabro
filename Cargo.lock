@@ -4296,7 +4296,7 @@ checksum = "6373607a59f0be73a39b6fe456b8192fcc3585f602af20751600e974dd455e77"
 [[package]]
 name = "lithos-llm"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#927090a4ad2adc17408d267c6affbbf55f3e3f44"
+source = "git+https://github.com/lithoscomputer/lithos-llm?branch=main#ade83a2ca266cf540b3d331a374f2a6a8a03da4b"
 dependencies = [
  "async-trait",
  "aws-config",

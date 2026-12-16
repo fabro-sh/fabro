@@ -91,7 +91,7 @@ futures-util = "0.3"
 # built-in providers that run in-process, registered by Petri; third-party
 # providers run as protocol 3 plugins through sandbox-driver-protocol. Name the same branch as Petri's
 # and Pebble's declarations so they resolve to one source: the graph must
-# hold exactly one sandbox-driver (see .github/workflows/internal-deps.yml).
+# hold exactly one sandbox-driver (see bin/agent/update-internal-deps).
 sandbox-driver = { git = "https://github.com/lithoscomputer/sandbox-driver", branch = "main" }
 sandbox-driver-protocol = { git = "https://github.com/lithoscomputer/sandbox-driver", branch = "main" }
 sandbox-driver-testing = { git = "https://github.com/lithoscomputer/sandbox-driver", branch = "main" }
