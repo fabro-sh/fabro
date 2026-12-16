@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use fabro_db::LockScope;
 use fabro_db::test_support::TestDatabase;
-use fabro_db::{LockScope, lock_scope};
 use sqly::Encode;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time;
 
 type Outcome = sqly::Result<sqly::ExecuteResult>;
 
@@ -681,7 +681,7 @@ async fn lock_scope_serializes_writers_that_read_before_writing() -> anyhow::Res
         writers.spawn(async move {
             for _ in 0..APPENDS {
                 let mut tx = db.begin_write().await?;
-                lock_scope(&mut tx, LockScope::Run("run-1")).await?;
+                fabro_db::lock_scope(&mut tx, LockScope::Run("run-1")).await?;
                 let head: i64 = tx
                     .query(
                         "SELECT COALESCE(MAX(seq), 0) AS head FROM sequence_probe \
@@ -720,11 +720,11 @@ async fn lock_scope_holds_back_only_the_same_scope() -> anyhow::Result<()> {
     let wait = Duration::from_millis(300);
 
     let mut holder = db.begin_write().await?;
-    lock_scope(&mut holder, LockScope::Run("a")).await?;
+    fabro_db::lock_scope(&mut holder, LockScope::Run("a")).await?;
 
     for scope in [LockScope::Run("b"), LockScope::Session("a")] {
         let mut other = db.begin_write().await?;
-        timeout(wait, lock_scope(&mut other, scope))
+        time::timeout(wait, fabro_db::lock_scope(&mut other, scope))
             .await
             .map_err(|_| anyhow::anyhow!("{scope:?} must not wait for run a"))??;
         other.rollback().await?;
@@ -734,14 +734,14 @@ async fn lock_scope_holds_back_only_the_same_scope() -> anyhow::Result<()> {
         let db = (*db).clone();
         tokio::spawn(async move {
             let mut tx = db.begin_write().await?;
-            lock_scope(&mut tx, LockScope::Run("a")).await?;
+            fabro_db::lock_scope(&mut tx, LockScope::Run("a")).await?;
             tx.rollback().await
         })
     };
-    sleep(wait).await;
+    time::sleep(wait).await;
     assert!(!contender.is_finished(), "run a's second writer must wait");
     holder.commit().await?;
-    timeout(wait, contender).await???;
+    time::timeout(wait, contender).await???;
     Ok(())
 }
 
