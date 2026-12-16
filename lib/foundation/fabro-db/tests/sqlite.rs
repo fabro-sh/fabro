@@ -128,18 +128,23 @@ async fn migrate_stamps_a_database_the_sqlx_migrations_built() -> anyhow::Result
 }
 
 #[tokio::test]
-async fn migrate_refuses_a_database_older_releases_left_short_of_the_baseline() -> anyhow::Result<()>
-{
+async fn migrate_refuses_a_sqlx_ledger_that_does_not_match_the_baseline() -> anyhow::Result<()> {
+    let releases = "from v0.370.0-nightly.0 through v0.447.0-nightly.0";
     for (case, damage, expected) in [
         (
             "missing the last migration",
             "DELETE FROM _sqlx_migrations WHERE version = 2026091803",
-            "(20 of 21 schema migrations applied)",
+            vec!["(20 of 21 schema migrations applied)", releases],
         ),
         (
             "with a failed migration",
             "UPDATE _sqlx_migrations SET success = FALSE WHERE version = 2026082803",
-            "sqlx migration 2026082803 failed partway",
+            vec!["sqlx migration 2026082803 failed partway", releases],
+        ),
+        (
+            "with a modified migration",
+            "UPDATE _sqlx_migrations SET checksum = zeroblob(48) WHERE version = 2026082803",
+            vec!["sqlx migrations [2026082803] from SQL that no Fabro release shipped"],
         ),
     ] {
         let dir = tempfile::tempdir()?;
@@ -150,10 +155,10 @@ async fn migrate_refuses_a_database_older_releases_left_short_of_the_baseline() 
         let error = database
             .migrate()
             .await
-            .expect_err("a database without all 21 sqlx migrations must be refused");
+            .expect_err("a database without the 21 shipped sqlx migrations must be refused");
         let rendered = format!("{error:#}");
         assert!(
-            rendered.contains(expected) && rendered.contains("from 0.369.0 through 0.447.0"),
+            expected.iter().all(|part| rendered.contains(part)),
             "{case}: {rendered}"
         );
         assert_eq!(schema(database.pool()).await?, before, "{case}");

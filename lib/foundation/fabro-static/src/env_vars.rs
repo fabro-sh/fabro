@@ -26,6 +26,10 @@ impl EnvVars {
     pub const FABRO_PUSH_CRED_REFRESH_INTERVAL_SECONDS: &'static str =
         "FABRO_PUSH_CRED_REFRESH_INTERVAL_SECONDS";
     pub const FABRO_QUIET: &'static str = "FABRO_QUIET";
+    /// Set in CI's PostgreSQL job, so a database test fixture
+    /// (`fabro_db::test_support`) fails rather than falling back to SQLite
+    /// when [`Self::FABRO_TEST_DATABASE_URL`] is missing.
+    pub const FABRO_REQUIRE_TEST_DATABASE: &'static str = "FABRO_REQUIRE_TEST_DATABASE";
     pub const FABRO_SERVER: &'static str = "FABRO_SERVER";
     pub const FABRO_SERVER_MAX_CONCURRENT_RUNS: &'static str = "FABRO_SERVER_MAX_CONCURRENT_RUNS";
     pub const FABRO_SLACK_APP_TOKEN: &'static str = "FABRO_SLACK_APP_TOKEN";
@@ -231,6 +235,7 @@ mod tests {
             EnvVars::FABRO_PUSH_CRED_REFRESH_AHEAD,
             EnvVars::FABRO_PUSH_CRED_REFRESH_INTERVAL_SECONDS,
             EnvVars::FABRO_QUIET,
+            EnvVars::FABRO_REQUIRE_TEST_DATABASE,
             EnvVars::FABRO_SERVER,
             EnvVars::FABRO_SERVER_MAX_CONCURRENT_RUNS,
             EnvVars::FABRO_SLACK_APP_TOKEN,

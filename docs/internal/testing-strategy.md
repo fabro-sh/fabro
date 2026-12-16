@@ -283,7 +283,7 @@ Do not turn fixtures into prebuilt run directories.
 
 ### Databases
 
-Tests of code that queries through sqly take a `fabro_db::test_support::TestDatabase` (feature `test-support`): a fresh, migrated database per fixture. It is in-memory SQLite unless `FABRO_TEST_DATABASE_URL` names a PostgreSQL server, in which case each fixture creates and drops its own database there. The `Test (PostgreSQL)` CI job sets it, so write these tests once and let them run on both. To run them on PostgreSQL locally:
+Tests of code that queries through sqly take a `fabro_db::test_support::TestDatabase` (feature `test-support`): a fresh, migrated database per fixture. It is in-memory SQLite unless `FABRO_TEST_DATABASE_URL` names a PostgreSQL server, in which case each fixture creates and drops its own database there. The `Test (PostgreSQL)` CI job sets it, along with `FABRO_REQUIRE_TEST_DATABASE`, which makes a fixture fail instead of falling back to SQLite, so write these tests once and let them run on both. To run them on PostgreSQL locally:
 
 ```sh
 docker run -d --name fabro-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16

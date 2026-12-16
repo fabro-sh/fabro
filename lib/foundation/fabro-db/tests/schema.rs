@@ -430,9 +430,10 @@ async fn auth_sessions_hold_one_live_refresh_token_and_cascade() -> anyhow::Resu
             "auth session row must be rejected: {id} {issuer:?} {subject:?}"
         );
     }
+    // Used tokens, so the one-live-token index cannot be what rejects them.
     for (hash, expires_at_ms) in [(vec![9; 31], 1_000), (vec![9; 32], 0)] {
         assert!(
-            insert_refresh_token(&db, &hash, session, expires_at_ms, None)
+            insert_refresh_token(&db, &hash, session, expires_at_ms, Some(1_500))
                 .await
                 .is_err(),
             "refresh token must be rejected: len={} expires_at_ms={expires_at_ms}",

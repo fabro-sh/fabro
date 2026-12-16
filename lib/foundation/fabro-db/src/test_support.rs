@@ -151,9 +151,16 @@ async fn migrate(db: &sqly::Database) {
     reason = "test fixtures read their database selection from the process environment"
 )]
 fn postgres_server_url() -> Option<String> {
-    std::env::var(EnvVars::FABRO_TEST_DATABASE_URL)
+    let url = std::env::var(EnvVars::FABRO_TEST_DATABASE_URL)
         .ok()
-        .filter(|url| !url.is_empty())
+        .filter(|url| !url.is_empty());
+    assert!(
+        url.is_some() || std::env::var_os(EnvVars::FABRO_REQUIRE_TEST_DATABASE).is_none(),
+        "{} is set, but {} names no PostgreSQL server",
+        EnvVars::FABRO_REQUIRE_TEST_DATABASE,
+        EnvVars::FABRO_TEST_DATABASE_URL,
+    );
+    url
 }
 
 /// `server_url` with its database replaced by `database`, keeping any query.
