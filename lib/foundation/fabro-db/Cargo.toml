@@ -18,6 +18,7 @@ test-support = ["dep:fabro-static"]
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+fabro-config = { path = "../fabro-config" }
 fabro-static = { path = "../fabro-static", optional = true }
 sqlx.workspace = true
 sqly.workspace = true

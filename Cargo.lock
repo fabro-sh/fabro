@@ -2234,6 +2234,7 @@ version = "0.449.0-nightly.1"
 dependencies = [
  "anyhow",
  "chrono",
+ "fabro-config",
  "fabro-db",
  "fabro-static",
  "sqlx",
