@@ -5,33 +5,31 @@ use std::str::FromStr as _;
 use std::sync::RwLock;
 
 use chrono::Utc;
-use fabro_db::{DbPool, ImportReport};
+use fabro_db::{ImportReport, NulCharacter, reject_nul};
 use fabro_types::settings::run::{McpHttpProtocol, McpServerSettings, McpTransport};
 use fabro_types::{
     McpServerDefinition, McpServerDraft, McpServerId, McpServerReplace, McpServerRevision,
     McpServerValidationError, McpServerView,
 };
 use serde::de::DeserializeOwned;
-use sqlx::query::Query;
-use sqlx::sqlite::{SqliteArguments, SqliteRow};
-use sqlx::{Row as _, Sqlite, Transaction};
+use sqly::{Database, Query, Row};
 use strum::{Display, EnumString, IntoStaticStr};
 use tokio::fs;
 use tokio::sync::Mutex;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::error::McpServerStoreError;
 use crate::model;
 
-/// SQLite-backed durable store for server-managed MCP server definitions.
+/// Durable store for server-managed MCP server definitions.
 ///
 /// Reads use a synchronous in-memory catalog because manifest resolution is
 /// synchronous. Mutations are serialized within this process and use
-/// revision-guarded SQL so SQLite remains authoritative for concurrency.
+/// revision-guarded SQL so the database remains authoritative for concurrency.
 /// Writes to the same database from other processes are not observed until
 /// this store is reloaded.
 pub struct McpServerStore {
-    pool:      DbPool,
+    db:        Database,
     mutations: Mutex<()>,
     defs:      RwLock<HashMap<McpServerId, McpServerDefinition>>,
 }
@@ -58,23 +56,23 @@ impl std::fmt::Debug for McpServerStore {
 
 impl McpServerStore {
     /// Load every persisted definition and build the synchronous catalog.
-    pub async fn load(pool: DbPool) -> Result<Self, McpServerStoreError> {
-        let defs = load_definitions(&pool).await?;
+    pub async fn load(db: Database) -> Result<Self, McpServerStoreError> {
+        let defs = load_definitions(&db).await?;
         Ok(Self {
-            pool,
+            db,
             mutations: Mutex::new(()),
             defs: RwLock::new(defs),
         })
     }
 
     /// Import a legacy `mcps/*.toml` directory when present, then load the
-    /// SQLite-backed catalog.
+    /// catalog from the database.
     pub async fn open(
-        pool: DbPool,
+        db: Database,
         legacy_dir: impl AsRef<Path>,
     ) -> Result<Self, McpServerStoreError> {
-        import_legacy_directory_once(&pool, legacy_dir).await?;
-        Self::load(pool).await
+        import_legacy_directory_once(&db, legacy_dir).await?;
+        Self::load(db).await
     }
 
     fn read_defs(
@@ -129,12 +127,15 @@ impl McpServerStore {
     ) -> Result<McpServerDefinition, McpServerStoreError> {
         let (id, replace) = draft.into();
         let (definition, _) = model::definition_from_replace(id.clone(), replace)?;
+        reject_nul_text(&definition)?;
+        let row = McpServerSqlRow::from_definition(&definition)?;
         let _mutation = self.mutations.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        if !insert_definition_ignoring_conflict(&mut transaction, &definition).await? {
+        let result = bind_definition(self.db.query(INSERT_DEFINITION_SQL), row)
+            .execute()
+            .await?;
+        if result.rows_affected() == 0 {
             return Err(McpServerStoreError::AlreadyExists { id });
         }
-        transaction.commit().await?;
         self.write_defs().insert(id, definition.clone());
         Ok(definition)
     }
@@ -146,10 +147,16 @@ impl McpServerStore {
         replace: McpServerReplace,
     ) -> Result<McpServerDefinition, McpServerStoreError> {
         let (definition, _) = model::definition_from_replace(id.clone(), replace)?;
+        reject_nul_text(&definition)?;
+        let row = McpServerSqlRow::from_definition(&definition)?;
         let _mutation = self.mutations.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        update_definition(&mut transaction, &definition, expected).await?;
-        transaction.commit().await?;
+        let result = bind_definition(self.db.query(UPDATE_DEFINITION_SQL), row)
+            .bind(expected.as_str())
+            .execute()
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(revision_mismatch_error(&self.db, id, expected).await?);
+        }
         self.write_defs().insert(id.clone(), definition.clone());
         Ok(definition)
     }
@@ -160,26 +167,27 @@ impl McpServerStore {
         expected: &McpServerRevision,
     ) -> Result<(), McpServerStoreError> {
         let _mutation = self.mutations.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        let result = sqlx::query("DELETE FROM mcp_servers WHERE id = ? AND revision = ?")
+        let result = self
+            .db
+            .query("DELETE FROM mcp_servers WHERE id = $1 AND revision = $2")
             .bind(id.as_str())
             .bind(expected.as_str())
-            .execute(&mut *transaction)
+            .execute()
             .await?;
         if result.rows_affected() == 0 {
-            return Err(revision_mismatch_error(&mut transaction, id, expected).await?);
+            return Err(revision_mismatch_error(&self.db, id, expected).await?);
         }
-        transaction.commit().await?;
         self.write_defs().remove(id);
         Ok(())
     }
 }
 
 async fn load_definitions(
-    pool: &DbPool,
+    db: &Database,
 ) -> Result<HashMap<McpServerId, McpServerDefinition>, McpServerStoreError> {
-    let rows = sqlx::query(
-        r"
+    let rows = db
+        .query(
+            r"
         SELECT
             id,
             revision,
@@ -197,9 +205,9 @@ async fn load_definitions(
         FROM mcp_servers
         ORDER BY id
         ",
-    )
-    .fetch_all(pool)
-    .await?;
+        )
+        .fetch_all()
+        .await?;
 
     rows.iter()
         .map(definition_from_row)
@@ -207,28 +215,28 @@ async fn load_definitions(
         .collect()
 }
 
-fn definition_from_row(row: &SqliteRow) -> Result<McpServerDefinition, McpServerStoreError> {
-    let id = McpServerId::new(row.try_get::<String, _>("id")?)?;
-    let revision_text = row.try_get::<String, _>("revision")?;
+fn definition_from_row(row: &Row) -> Result<McpServerDefinition, McpServerStoreError> {
+    let id = McpServerId::new(row.try_get::<String>("id")?)?;
+    let revision_text = row.try_get::<String>("revision")?;
     let revision = McpServerRevision::from_str(&revision_text).map_err(|source| {
         McpServerStoreError::StoredRevision {
             id: id.clone(),
             source,
         }
     })?;
-    let transport_type_text = row.try_get::<String, _>("transport_type")?;
+    let transport_type_text = row.try_get::<String>("transport_type")?;
     let transport_type = TransportType::from_str(&transport_type_text).map_err(|_| {
         McpServerStoreError::StoredTransport {
             id:     id.clone(),
             reason: format!("unknown transport type {transport_type_text:?}"),
         }
     })?;
-    let protocol = row.try_get::<Option<String>, _>("protocol")?;
-    let command_json = row.try_get::<Option<String>, _>("command_json")?;
-    let url = row.try_get::<Option<String>, _>("url")?;
-    let port = row.try_get::<Option<i64>, _>("port")?;
-    let env_json = row.try_get::<Option<String>, _>("env_json")?;
-    let headers_json = row.try_get::<Option<String>, _>("headers_json")?;
+    let protocol = row.try_get::<Option<String>>("protocol")?;
+    let command_json = row.try_get::<Option<String>>("command_json")?;
+    let url = row.try_get::<Option<String>>("url")?;
+    let port = row.try_get::<Option<i64>>("port")?;
+    let env_json = row.try_get::<Option<String>>("env_json")?;
+    let headers_json = row.try_get::<Option<String>>("headers_json")?;
     let transport = match transport_type {
         TransportType::Stdio => {
             require_absent(&id, "protocol", protocol.as_ref())?;
@@ -384,15 +392,16 @@ fn server_settings_from_definition(definition: &McpServerDefinition) -> McpServe
 }
 
 async fn current_revision(
-    transaction: &mut Transaction<'_, Sqlite>,
+    db: &Database,
     id: &McpServerId,
 ) -> Result<Option<McpServerRevision>, McpServerStoreError> {
-    let revision: Option<String> =
-        sqlx::query_scalar("SELECT revision FROM mcp_servers WHERE id = ?")
-            .bind(id.as_str())
-            .fetch_optional(&mut **transaction)
-            .await?;
-    revision
+    let row = db
+        .query("SELECT revision FROM mcp_servers WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_optional()
+        .await?;
+    row.map(|row| row.try_get::<String>("revision"))
+        .transpose()?
         .map(|revision| {
             McpServerRevision::from_str(&revision).map_err(|source| {
                 McpServerStoreError::StoredRevision {
@@ -405,11 +414,11 @@ async fn current_revision(
 }
 
 async fn revision_mismatch_error(
-    transaction: &mut Transaction<'_, Sqlite>,
+    db: &Database,
     id: &McpServerId,
     expected: &McpServerRevision,
 ) -> Result<McpServerStoreError, McpServerStoreError> {
-    let Some(actual) = current_revision(transaction, id).await? else {
+    let Some(actual) = current_revision(db, id).await? else {
         return Ok(McpServerStoreError::NotFound { id: id.clone() });
     };
     Ok(McpServerStoreError::StaleRevision {
@@ -419,39 +428,36 @@ async fn revision_mismatch_error(
     })
 }
 
-async fn insert_definition_ignoring_conflict(
-    transaction: &mut Transaction<'_, Sqlite>,
-    definition: &McpServerDefinition,
-) -> Result<bool, McpServerStoreError> {
-    let row = McpServerSqlRow::from_definition(definition)?;
-    let result = bind_definition(sqlx::query(INSERT_DEFINITION_SQL), row)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(result.rows_affected() == 1)
-}
-
-async fn update_definition(
-    transaction: &mut Transaction<'_, Sqlite>,
-    definition: &McpServerDefinition,
-    expected: &McpServerRevision,
-) -> Result<(), McpServerStoreError> {
-    let row = McpServerSqlRow::from_definition(definition)?;
-    let result = bind_definition(sqlx::query(UPDATE_DEFINITION_SQL), row)
-        .bind(expected.as_str())
-        .execute(&mut **transaction)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(revision_mismatch_error(transaction, &definition.id, expected).await?);
+/// Fails when a text value the definition writes holds a NUL character.
+/// PostgreSQL cannot store one in text or read one out of a JSON string, and
+/// no process argument, environment variable or HTTP header can carry one.
+fn reject_nul_text(definition: &McpServerDefinition) -> Result<(), NulCharacter> {
+    reject_nul("display_name", &definition.display_name)?;
+    if let Some(description) = &definition.description {
+        reject_nul("description", description)?;
+    }
+    let (command, url, map_field, map) = match &definition.transport {
+        McpTransport::Stdio { command, env } | McpTransport::Sandbox { command, env, .. } => {
+            (Some(command), None, "env", env)
+        }
+        McpTransport::Http { url, headers, .. } => (None, Some(url), "headers", headers),
+    };
+    for argument in command.into_iter().flatten() {
+        reject_nul("command", argument)?;
+    }
+    if let Some(url) = url {
+        reject_nul("url", url)?;
+    }
+    for (key, value) in map {
+        reject_nul(map_field, key)?;
+        reject_nul(map_field, value)?;
     }
     Ok(())
 }
 
 /// Binds the shared placeholder order of [`INSERT_DEFINITION_SQL`] and
 /// [`UPDATE_DEFINITION_SQL`]: the twelve value columns first, then `id`.
-fn bind_definition(
-    query: Query<'_, Sqlite, SqliteArguments>,
-    row: McpServerSqlRow,
-) -> Query<'_, Sqlite, SqliteArguments> {
+fn bind_definition(query: Query<'_, Row>, row: McpServerSqlRow) -> Query<'_, Row> {
     query
         .bind(row.revision)
         .bind(row.display_name)
@@ -585,29 +591,29 @@ INSERT INTO mcp_servers (
     tool_timeout_secs,
     id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT(id) DO NOTHING
 ";
 
 const UPDATE_DEFINITION_SQL: &str = r"
 UPDATE mcp_servers SET
-    revision = ?,
-    display_name = ?,
-    description = ?,
-    transport_type = ?,
-    protocol = ?,
-    command_json = ?,
-    url = ?,
-    port = ?,
-    env_json = ?,
-    headers_json = ?,
-    startup_timeout_secs = ?,
-    tool_timeout_secs = ?
-WHERE id = ? AND revision = ?
+    revision = $1,
+    display_name = $2,
+    description = $3,
+    transport_type = $4,
+    protocol = $5,
+    command_json = $6,
+    url = $7,
+    port = $8,
+    env_json = $9,
+    headers_json = $10,
+    startup_timeout_secs = $11,
+    tool_timeout_secs = $12
+WHERE id = $13 AND revision = $14
 ";
 
 pub async fn import_legacy_directory_once(
-    pool: &DbPool,
+    db: &Database,
     source_dir: impl AsRef<Path>,
 ) -> Result<Option<ImportReport>, McpServerStoreError> {
     let source_dir = source_dir.as_ref();
@@ -616,11 +622,27 @@ pub async fn import_legacy_directory_once(
     };
     let definitions = read_legacy_definitions(paths).await?;
 
-    let mut transaction = pool.begin().await?;
+    let mut transaction = db.begin_write().await?;
     let mut imported_ids = Vec::new();
     let mut skipped_rows = 0;
     for definition in &definitions {
-        if insert_definition_ignoring_conflict(&mut transaction, definition).await? {
+        // The file store accepted NUL, and the backup keeps the file, so one
+        // such definition is skipped rather than stopping the server starting.
+        if let Err(err) = reject_nul_text(definition) {
+            warn!(
+                source_path = %source_dir.display(),
+                mcp_server_id = %definition.id,
+                field = err.field,
+                "Skipping legacy MCP server with a NUL character"
+            );
+            skipped_rows += 1;
+            continue;
+        }
+        let row = McpServerSqlRow::from_definition(definition)?;
+        let result = bind_definition(transaction.query(INSERT_DEFINITION_SQL), row)
+            .execute()
+            .await?;
+        if result.rows_affected() == 1 {
             imported_ids.push(definition.id.to_string());
         } else {
             skipped_rows += 1;
@@ -642,7 +664,7 @@ pub async fn import_legacy_directory_once(
         imported_rows = report.imported_rows,
         skipped_rows = report.skipped_rows,
         mcp_server_ids = ?report.names,
-        "Imported legacy MCP server directory into SQLite"
+        "Imported legacy MCP server directory into the database"
     );
     Ok(Some(report))
 }
