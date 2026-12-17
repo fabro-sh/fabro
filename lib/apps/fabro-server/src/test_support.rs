@@ -274,15 +274,15 @@ impl TestAppStateBuilder {
         let active_config_path = self
             .active_config_path
             .unwrap_or_else(|| vault_path.with_file_name("settings.toml"));
-        let db_pool = test_db_pool_for_vault_path_with_default_environment(
+        let database = test_database_for_vault_path_with_default_environment(
             &vault_path,
             self.default_environment_provider,
         )?;
         import_test_legacy_automations(
-            db_pool.clone(),
+            database.clone_pool(),
             server::automation_dir_for_active_config(&active_config_path),
         )?;
-        let preloaded_vault = test_secret_snapshot(db_pool.clone())?;
+        let preloaded_vault = test_secret_snapshot(database.clone_pool())?;
         let automation_materializer_override = self.automation_materializer.map(|materializer| {
             materializer.into_materializer(fabro_workflow_version::WorkflowVersionStore::new(
                 store.blobs(),
@@ -298,7 +298,7 @@ impl TestAppStateBuilder {
             max_concurrent_runs: self.max_concurrent_runs,
             store,
             artifact_store,
-            db_pool,
+            database,
             preloaded_vault,
             server_secrets: load_test_server_secrets(server_env_path, self.server_secret_env),
             env_lookup: self.env_lookup,
@@ -618,18 +618,20 @@ pub fn test_store_bundle() -> (Arc<Database>, ArtifactStore) {
 }
 
 #[cfg(test)]
-pub(crate) fn test_db_pool_for_vault_path(vault_path: &Path) -> anyhow::Result<DbPool> {
-    test_db_pool_for_vault_path_with_default_environment(
+pub(crate) fn test_database_for_vault_path(
+    vault_path: &Path,
+) -> anyhow::Result<fabro_db::Database> {
+    test_database_for_vault_path_with_default_environment(
         vault_path,
         Some(SandboxProviderKind::DOCKER),
     )
 }
 
-pub(crate) fn test_db_pool_for_vault_path_with_default_environment(
+pub(crate) fn test_database_for_vault_path_with_default_environment(
     vault_path: &Path,
     default_environment_provider: Option<SandboxProviderKind>,
-) -> anyhow::Result<DbPool> {
-    test_db_pool(
+) -> anyhow::Result<fabro_db::Database> {
+    test_database(
         sqlite_path_for_vault_path(vault_path),
         vault_path.to_path_buf(),
         default_environment_provider,
@@ -658,11 +660,11 @@ pub async fn test_environment_from_storage_dir(
     clippy::disallowed_methods,
     reason = "sync test builders may be called inside async tests; a short-lived OS thread avoids nested Tokio runtimes"
 )]
-fn test_db_pool(
+fn test_database(
     path: PathBuf,
     vault_path: PathBuf,
     default_environment_provider: Option<SandboxProviderKind>,
-) -> anyhow::Result<DbPool> {
+) -> anyhow::Result<fabro_db::Database> {
     std::thread::spawn(move || {
         let runtime = TokioRuntimeBuilder::new_current_thread()
             .enable_all()
@@ -674,7 +676,7 @@ fn test_db_pool(
             if let Some(provider) = default_environment_provider {
                 fabro_environment::seed_default_environment(database.pool(), provider).await?;
             }
-            Ok(database.clone_pool())
+            Ok(database)
         })
     })
     .join()

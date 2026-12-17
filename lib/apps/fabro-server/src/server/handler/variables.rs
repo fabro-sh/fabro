@@ -88,6 +88,7 @@ fn variable_error_response(err: VariableError) -> Response {
         VariableError::InvalidName(_) => {
             ApiError::bad_request("invalid variable name").into_response()
         }
+        VariableError::Nul(err) => ApiError::bad_request(err.to_string()).into_response(),
         VariableError::NotFound(name) => {
             ApiError::not_found(format!("variable not found: {name}")).into_response()
         }

@@ -15,8 +15,15 @@ mod lock;
 mod schema;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+mod text;
 
 pub use lock::{LockScope, lock_scope};
+pub use text::{NulCharacter, reject_nul};
+
+/// Statements that take at least this long log a warning on the
+/// `sqlx::query` target, with their SQL and never their bound values. sqlx
+/// does this by default with this threshold; sqly only when asked.
+const SLOW_STATEMENT_THRESHOLD: Duration = Duration::from_secs(1);
 
 pub type DbPool = sqlx::SqlitePool;
 
@@ -87,11 +94,15 @@ impl Database {
             .with_context(|| format!("opening SQLite database {}", path.display()))?;
         // Boxed: sqly's connect future holds the options of both its drivers,
         // which would otherwise grow every future that opens the database.
-        let sqly = Box::pin(sqly::Database::connect(
-            sqly::SqliteOptions::new(path)
-                .wal(true)
-                .synchronous(sqly::SqliteSynchronous::Normal),
-        ))
+        let sqly = Box::pin(
+            sqly::Database::builder()
+                .log_slow_statements(SLOW_STATEMENT_THRESHOLD)
+                .connect(
+                    sqly::SqliteOptions::new(path)
+                        .wal(true)
+                        .synchronous(sqly::SqliteSynchronous::Normal),
+                ),
+        )
         .await
         .with_context(|| format!("opening SQLite database {} with sqly", path.display()))?;
 

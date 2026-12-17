@@ -240,7 +240,7 @@ jobs:
           cache-on-failure: true
       - uses: taiki-e/install-action@773334c0e05d7e699e4d78234494308223f3a2cf # nextest
       # Add each crate here as its store moves onto sqly.
-      - run: cargo nextest run --locked --profile ci --status-level slow -p fabro-db
+      - run: cargo nextest run --locked --profile ci --status-level slow -p fabro-db -p fabro-variable
 
   test-macos:
     name: Test (macOS)

@@ -1349,7 +1349,9 @@ pub(crate) struct AppStateConfig {
     pub(crate) max_concurrent_runs: usize,
     pub(crate) store: Arc<Database>,
     pub(crate) artifact_store: ArtifactStore,
-    pub(crate) db_pool: DbPool,
+    /// The database the stores share: ported stores query it through sqly,
+    /// the rest through its sqlx pool.
+    pub(crate) database: fabro_db::Database,
     pub(crate) preloaded_vault: Vault,
     pub(crate) server_secrets: ServerSecrets,
     pub(crate) env_lookup: EnvLookup,
@@ -2523,7 +2525,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         max_concurrent_runs,
         store,
         artifact_store,
-        db_pool,
+        database,
         preloaded_vault,
         server_secrets,
         env_lookup,
@@ -2540,6 +2542,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         automation_materializer_override,
     } = config;
 
+    let db_pool = database.clone_pool();
     let store_pool = db_pool.clone();
     let automation_migration_pool = db_pool.clone();
     load_store_blocking("automation environment migration", move || async move {
@@ -2577,7 +2580,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         })
         .context("load mcp servers")?,
     );
-    let variables = Arc::new(VariableStore::new(db_pool.clone()));
+    let variables = Arc::new(VariableStore::new(database.sqly().clone()));
     let petri_runs = PetriRuns::new(db_pool.clone());
     // Petri's records live on the shared pool; the view tables live where the
     // run summary store keeps the `runs` row (the same database in the
