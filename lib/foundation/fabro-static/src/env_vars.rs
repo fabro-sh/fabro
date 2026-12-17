@@ -26,6 +26,10 @@ impl EnvVars {
     pub const FABRO_PUSH_CRED_REFRESH_INTERVAL_SECONDS: &'static str =
         "FABRO_PUSH_CRED_REFRESH_INTERVAL_SECONDS";
     pub const FABRO_QUIET: &'static str = "FABRO_QUIET";
+    /// Set in CI's PostgreSQL job, so a database test fixture
+    /// (`fabro_db::test_support`) fails rather than falling back to SQLite
+    /// when [`Self::FABRO_TEST_DATABASE_URL`] is missing.
+    pub const FABRO_REQUIRE_TEST_DATABASE: &'static str = "FABRO_REQUIRE_TEST_DATABASE";
     pub const FABRO_SERVER: &'static str = "FABRO_SERVER";
     pub const FABRO_SERVER_MAX_CONCURRENT_RUNS: &'static str = "FABRO_SERVER_MAX_CONCURRENT_RUNS";
     pub const FABRO_SLACK_APP_TOKEN: &'static str = "FABRO_SLACK_APP_TOKEN";
@@ -34,6 +38,9 @@ impl EnvVars {
     pub const FABRO_STORAGE_ROOT: &'static str = "FABRO_STORAGE_ROOT";
     pub const FABRO_SUPPRESS_OPEN_BROWSER: &'static str = "FABRO_SUPPRESS_OPEN_BROWSER";
     pub const FABRO_TELEMETRY: &'static str = "FABRO_TELEMETRY";
+    /// A PostgreSQL server URL that makes database test fixtures run on
+    /// PostgreSQL instead of SQLite (`fabro_db::test_support`).
+    pub const FABRO_TEST_DATABASE_URL: &'static str = "FABRO_TEST_DATABASE_URL";
     pub const FABRO_TEST_IN_MEMORY_STORE: &'static str = "FABRO_TEST_IN_MEMORY_STORE";
     pub const FABRO_TEST_DISABLE_SPA_ASSETS: &'static str = "FABRO_TEST_DISABLE_SPA_ASSETS";
     pub const FABRO_TEST_MODE: &'static str = "FABRO_TEST_MODE";
@@ -228,6 +235,7 @@ mod tests {
             EnvVars::FABRO_PUSH_CRED_REFRESH_AHEAD,
             EnvVars::FABRO_PUSH_CRED_REFRESH_INTERVAL_SECONDS,
             EnvVars::FABRO_QUIET,
+            EnvVars::FABRO_REQUIRE_TEST_DATABASE,
             EnvVars::FABRO_SERVER,
             EnvVars::FABRO_SERVER_MAX_CONCURRENT_RUNS,
             EnvVars::FABRO_SLACK_APP_TOKEN,
@@ -236,6 +244,7 @@ mod tests {
             EnvVars::FABRO_STORAGE_ROOT,
             EnvVars::FABRO_SUPPRESS_OPEN_BROWSER,
             EnvVars::FABRO_TELEMETRY,
+            EnvVars::FABRO_TEST_DATABASE_URL,
             EnvVars::FABRO_TEST_IN_MEMORY_STORE,
             EnvVars::FABRO_TEST_DISABLE_SPA_ASSETS,
             EnvVars::FABRO_TEST_MODE,

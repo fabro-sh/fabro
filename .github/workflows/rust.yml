@@ -203,6 +203,45 @@ jobs:
       # Petri adapter runs use the built-in providers; Docker is required here.
       - run: cargo nextest run --locked --profile ci --status-level slow -p fabro-petri
 
+  postgres:
+    name: Test (PostgreSQL)
+    runs-on: ubuntu-24.04-x86-32-cores
+    permissions:
+      contents: read
+    # The oldest PostgreSQL the schema supports: it needs IS JSON (16+).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Database fixtures (fabro_db::test_support) create a database per
+      # test on this server instead of opening SQLite.
+      FABRO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      # Without the URL the fixtures fall back to SQLite; in this job that is
+      # a failure, not a pass.
+      FABRO_REQUIRE_TEST_DATABASE: "1"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2
+        with:
+          cache-on-failure: true
+      - uses: taiki-e/install-action@773334c0e05d7e699e4d78234494308223f3a2cf # nextest
+      # Add each crate here as its store moves onto sqly.
+      - run: cargo nextest run --locked --profile ci --status-level slow -p fabro-db
+
   test-macos:
     name: Test (macOS)
     runs-on: macos-15
