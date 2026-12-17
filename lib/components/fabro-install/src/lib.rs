@@ -144,7 +144,7 @@ pub async fn seed_default_environment_in_storage(
     provider: SandboxProviderKind,
 ) -> Result<()> {
     let database = open_migrated_database(storage_dir).await?;
-    fabro_environment::seed_default_environment(database.pool(), provider).await?;
+    fabro_environment::seed_default_environment(database.sqly(), provider).await?;
     Ok(())
 }
 

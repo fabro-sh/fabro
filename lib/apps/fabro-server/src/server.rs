@@ -2558,10 +2558,10 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         .sandbox
         .providers
         .is_enabled(&SandboxProviderKind::LOCAL);
-    let environment_pool = db_pool.clone();
+    let environment_db = database.sqly().clone();
     let environment_store = Arc::new(
         load_store_blocking("environment store", move || async move {
-            EnvironmentStore::load(environment_pool, local_provider_enabled)
+            EnvironmentStore::load(environment_db, local_provider_enabled)
                 .await
                 .map_err(anyhow::Error::new)
         })
