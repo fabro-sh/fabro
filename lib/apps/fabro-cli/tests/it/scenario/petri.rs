@@ -1200,6 +1200,74 @@ fn stream_line_name(line: &serde_json::Value) -> String {
         .to_string()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn events_distinguishes_hook_overrides_from_matched_conditions() {
+    let context = test_context!();
+    let server = RunningServer::start().await;
+    let workspace = write_petri_workflow(
+        &context,
+        r#"digraph W {
+            start [shape=Mdiamond]
+            exit [shape=Msquare]
+            pick [shape=parallelogram, script="echo pick"]
+            review [shape=parallelogram, script="echo review"]
+            fallback [shape=parallelogram, script="echo fallback"]
+            start -> pick
+            pick -> review [condition="outcome=failed"]
+            pick -> exit
+            review -> exit [condition="outcome=succeeded"]
+            review -> fallback -> exit
+        }"#,
+    );
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(workspace.join("workflow.toml"))
+        .expect("the workflow settings open")
+        .write_all(
+            br#"
+[[run.hooks]]
+name = "reroute"
+event = "edge_selected"
+matcher = "^pick$"
+script = "echo '{\"decision\":\"override\",\"edge_to\":\"review\"}'"
+"#,
+        )
+        .expect("the hook settings write");
+    let run_id = run_detached(&context, &server, &workspace);
+    let status = wait_for_status(&server, &run_id, &["succeeded", "failed"]).await;
+    assert_eq!(status, "succeeded", "{}", server.stderr_text());
+    settled_stream(&server, &run_id).await;
+
+    let raw = cli(&context, &server, &["events", &run_id]);
+    let events = ndjson(&raw);
+    let override_index = events
+        .iter()
+        .position(|event| {
+            event["item"]["record"]["body"]["event"] == "route.applied"
+                && event["item"]["subject"]["node"]["name"] == "pick"
+                && event["item"]["derived"]["target"]["name"] == "review"
+        })
+        .expect("the hook routed the successful pick to review");
+    let tail = (events.len() - override_index).to_string();
+    for filters in [&[][..], &["--tail", tail.as_str()]] {
+        let mut args = vec!["events", "--pretty"];
+        args.extend_from_slice(filters);
+        args.push(&run_id);
+        let pretty = cli(&context, &server, &args);
+        let stdout = String::from_utf8(pretty.stdout).expect("pretty events are UTF-8");
+        let overridden = stdout
+            .lines()
+            .find(|line| line.contains("pick \u{2192} review"))
+            .expect("the override route is shown");
+        assert!(overridden.ends_with("(hook override)"), "{overridden}");
+        assert!(!overridden.contains("when "), "{overridden}");
+        assert!(
+            stdout.contains("review \u{2192} exit continue when outcome=succeeded"),
+            "{stdout}"
+        );
+    }
+}
+
 /// A finished Petri run reads back through the CLI: `events` prints the
 /// stream envelope raw, dense in `stream_seq`; `events --pretty` renders
 /// the stages by `<subject>.<verb>` with their labels and the platform
