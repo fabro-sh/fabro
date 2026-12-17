@@ -5,11 +5,12 @@
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use fabro_db::{DbPool, ImportReport};
+use fabro_db::ImportReport;
 use fabro_types::{GitRunTarget, RunTarget, repository};
 use serde::Deserialize;
+use sqly::Database;
 use tokio::fs;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     Automation, AutomationId, AutomationReplace, AutomationRevision, AutomationStoreError,
@@ -19,7 +20,7 @@ use crate::{
 pub(crate) const REMOVAL_DEADLINE: &str = "2026-10-11";
 
 pub async fn import_legacy_directory_once(
-    pool: &DbPool,
+    db: &Database,
     source_dir: impl AsRef<Path>,
 ) -> Result<Option<ImportReport>, AutomationStoreError> {
     let source_dir = source_dir.as_ref();
@@ -34,10 +35,22 @@ pub async fn import_legacy_directory_once(
         automations.push(parse_legacy_automation(id, &bytes, &path)?);
     }
 
-    let mut transaction = pool.begin().await?;
+    let mut transaction = db.begin_write().await?;
     let mut imported_ids = Vec::new();
     let mut skipped_rows = 0;
     for automation in &automations {
+        // The file store accepted NUL, and the backup keeps the file, so one
+        // such automation is skipped rather than stopping the server starting.
+        if let Err(err) = store::reject_nul_text(automation) {
+            warn!(
+                source_path = %source_dir.display(),
+                automation_id = %automation.id,
+                field = err.field,
+                "Skipping legacy automation with a NUL character"
+            );
+            skipped_rows += 1;
+            continue;
+        }
         if store::insert_automation_ignoring_conflict(&mut transaction, automation).await? {
             imported_ids.push(automation.id.to_string());
         } else {
@@ -61,7 +74,7 @@ pub async fn import_legacy_directory_once(
         skipped_rows = report.skipped_rows,
         automation_ids = ?report.names,
         removal_deadline = REMOVAL_DEADLINE,
-        "Imported legacy automations directory into SQLite"
+        "Imported legacy automations directory into the database"
     );
     Ok(Some(report))
 }

@@ -2,7 +2,7 @@
 //! selector column existed. Remove this compatibility migration after
 //! 2026-11-28, once supported upgrades no longer span that release.
 
-use fabro_db::DbPool;
+use sqly::Database;
 use tracing::info;
 
 use crate::{AutomationReplace, AutomationStore, AutomationStoreError};
@@ -20,13 +20,13 @@ pub struct EnvironmentSelectorBackfillReport {
 /// environment. Zero or multiple candidates remain incomplete for an operator
 /// to resolve in the UI.
 pub async fn backfill_environment_selectors(
-    pool: &DbPool,
+    db: &Database,
 ) -> Result<EnvironmentSelectorBackfillReport, AutomationStoreError> {
-    let has_incomplete =
-        sqlx::query("SELECT 1 FROM automations WHERE environment_id IS NULL LIMIT 1")
-            .fetch_optional(pool)
-            .await?
-            .is_some();
+    let has_incomplete = db
+        .query("SELECT 1 AS found FROM automations WHERE environment_id IS NULL LIMIT 1")
+        .fetch_optional()
+        .await?
+        .is_some();
     if !has_incomplete {
         return Ok(EnvironmentSelectorBackfillReport {
             updated_rows:   0,
@@ -34,11 +34,13 @@ pub async fn backfill_environment_selectors(
         });
     }
 
-    let compatible_ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM environments WHERE provider <> 'local' ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await?;
+    let compatible_ids = db
+        .query("SELECT id FROM environments WHERE provider <> 'local' ORDER BY id")
+        .fetch_all()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("id"))
+        .collect::<Result<Vec<_>, _>>()?;
     let environment_id = compatible_ids
         .iter()
         .find(|id| id.as_str() == "default")
@@ -52,7 +54,7 @@ pub async fn backfill_environment_selectors(
         });
     };
 
-    let store = AutomationStore::new(pool.clone());
+    let store = AutomationStore::new(db.clone());
     let incomplete = store
         .list()
         .await?

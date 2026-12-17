@@ -279,7 +279,7 @@ impl TestAppStateBuilder {
             self.default_environment_provider,
         )?;
         import_test_legacy_automations(
-            database.clone_pool(),
+            database.clone(),
             server::automation_dir_for_active_config(&active_config_path),
         )?;
         let preloaded_vault = test_secret_snapshot(database.clone_pool())?;
@@ -687,14 +687,18 @@ fn test_database(
     clippy::disallowed_methods,
     reason = "sync test builders may run inside async tests; a short-lived OS thread avoids nested Tokio runtimes"
 )]
-fn import_test_legacy_automations(pool: DbPool, source_dir: PathBuf) -> anyhow::Result<()> {
+fn import_test_legacy_automations(
+    database: fabro_db::Database,
+    source_dir: PathBuf,
+) -> anyhow::Result<()> {
     std::thread::spawn(move || {
         let runtime = TokioRuntimeBuilder::new_current_thread()
             .enable_all()
             .build()?;
         runtime
             .block_on(fabro_automation::import_legacy_directory_once(
-                &pool, source_dir,
+                database.sqly(),
+                source_dir,
             ))
             .map(|_| ())
             .map_err(anyhow::Error::new)

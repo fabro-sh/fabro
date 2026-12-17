@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use croner::errors::CronError;
+use fabro_db::NulCharacter;
 use fabro_types::{GitCoordinateValidationError, TargetValidationError};
 use toml::de::Error as TomlDeError;
 use toml::ser::Error as TomlSerError;
@@ -93,7 +94,12 @@ pub enum AutomationStoreError {
     #[error("database error")]
     Db {
         #[from]
-        source: sqlx::Error,
+        source: sqly::Error,
+    },
+    #[error(transparent)]
+    Nul {
+        #[from]
+        source: NulCharacter,
     },
     #[error("invalid automation filename at {path:?}")]
     InvalidFilename { path: PathBuf, reason: String },
@@ -166,7 +172,7 @@ impl AutomationStoreError {
             Self::AlreadyExists { .. } => "already_exists",
             Self::MissingRevision { .. } => "missing_revision",
             Self::StaleRevision { .. } => "stale_revision",
-            Self::Validation { .. } => "validation",
+            Self::Validation { .. } | Self::Nul { .. } => "validation",
             Self::StoredValidation { .. } => "stored_validation",
             Self::StoredId { .. } => "stored_id",
             Self::StoredTriggerShape { .. } => "stored_trigger_shape",

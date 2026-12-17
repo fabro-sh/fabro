@@ -684,7 +684,7 @@ where
             )
         })?;
     let legacy_automation_dir = server::automation_dir_for_active_config(&active_config_path);
-    fabro_automation::import_legacy_directory_once(database.pool(), &legacy_automation_dir)
+    fabro_automation::import_legacy_directory_once(database.sqly(), &legacy_automation_dir)
         .await
         .with_context(|| {
             format!(
