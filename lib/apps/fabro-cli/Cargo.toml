@@ -20,6 +20,7 @@ workspace = true
 [dependencies]
 fabro-auth = { path = "../../foundation/fabro-auth" }
 fabro-config = { path = "../../foundation/fabro-config" }
+fabro-db = { path = "../../foundation/fabro-db" }
 fabro-environment = { path = "../../components/fabro-environment" }
 fabro-llm = { path = "../../components/fabro-llm" }
 fabro-oauth = { path = "../../foundation/fabro-oauth" }
@@ -108,7 +109,6 @@ ulid.workspace = true
 regex.workspace = true
 git2.workspace = true
 assert_cmd = "2"
-fabro-db = { path = "../../foundation/fabro-db" }
 walkdir.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 fabro-build-support = { path = "../../foundation/build-support" }
