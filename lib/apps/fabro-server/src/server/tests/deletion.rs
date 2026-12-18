@@ -26,7 +26,8 @@ fn deletion_state_builder(vault_path: PathBuf) -> TestAppStateBuilder {
         )
 }
 
-async fn completed_deletion_run(script: &str, cancel: bool) -> DeletionRun {
+/// A run created over the API on a Host environment, not yet started.
+async fn created_deletion_run(script: &str) -> DeletionRun {
     let vault_path = test_secret_store_path();
     let state = deletion_state_builder(vault_path.clone())
         .in_process_execution()
@@ -59,54 +60,41 @@ async fn completed_deletion_run(script: &str, cancel: bool) -> DeletionRun {
         .unwrap();
     let created = response_json!(response, StatusCode::CREATED).await;
     let id = created["id"].as_str().unwrap().parse::<RunId>().unwrap();
-    let response = app
+    DeletionRun {
+        state,
+        app,
+        id,
+        vault_path,
+        _source: source,
+    }
+}
+
+async fn start_deletion_run(run: &DeletionRun) {
+    let response = run
+        .app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(api(&format!("/runs/{id}/start")))
+                .uri(api(&format!("/runs/{}/start", run.id)))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_status!(response, StatusCode::OK).await;
+}
+
+async fn wait_until_finished(run: &DeletionRun) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let projection = run_records::require_projection(&state, id).await.unwrap();
-            if projection
-                .sandbox
-                .as_ref()
-                .and_then(fabro_types::RunSandbox::instance)
-                .is_some()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the run acquires a Host scope");
-    if cancel {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(api(&format!("/runs/{id}/cancel")))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_status!(response, StatusCode::ACCEPTED).await;
-    }
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let projection = run_records::require_projection(&state, id).await.unwrap();
-            let key = RunKey::new(id.to_string());
+            let projection = run_records::require_projection(&run.state, run.id)
+                .await
+                .unwrap();
+            let key = RunKey::new(run.id.to_string());
             if projection.status.is_terminal()
-                && state
+                && run
+                    .state
                     .petri_runs
                     .store()
                     .owner(&key)
@@ -121,13 +109,46 @@ async fn completed_deletion_run(script: &str, cancel: bool) -> DeletionRun {
     })
     .await
     .expect("the run finishes and releases its lease");
-    DeletionRun {
-        state,
-        app,
-        id,
-        vault_path,
-        _source: source,
+}
+
+async fn completed_deletion_run(script: &str, cancel: bool) -> DeletionRun {
+    let run = created_deletion_run(script).await;
+    start_deletion_run(&run).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let projection = run_records::require_projection(&run.state, run.id)
+                .await
+                .unwrap();
+            if projection
+                .sandbox
+                .as_ref()
+                .and_then(fabro_types::RunSandbox::instance)
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the run acquires a Host scope");
+    if cancel {
+        let response = run
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(api(&format!("/runs/{}/cancel", run.id)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_status!(response, StatusCode::ACCEPTED).await;
     }
+    wait_until_finished(&run).await;
+    run
 }
 
 /// Obstructs the run's Host workspace: Petri's prune removes a Host lease's
@@ -242,7 +263,7 @@ async fn failed_cleanup_preserves_completed_results_across_retries_and_restart()
             let error = response_json!(response, StatusCode::CONFLICT).await;
             let detail = error["errors"][0]["detail"].as_str().unwrap();
             assert!(detail.contains("Failed to delete the run's sandboxes"));
-            assert!(detail.contains("use force=true or --force"));
+            assert!(detail.contains("delete it again to retry"));
             assert!(saved.is_dir());
             assert_completed_result(&run.app, run.id, &before).await;
         }
@@ -281,25 +302,30 @@ async fn failed_cleanup_preserves_completed_results_across_retries_and_restart()
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_explicit_force_bypasses_cleanup_failure_for_a_removing_run() {
-    let run = completed_deletion_run("echo completed", false).await;
-    obstruct_host_workspace(&host_workspace(&run).await);
-    // Exercise the existing Removing path independently: it must not make an
-    // ordinary delete bypass a provider failure. No historical repair is done.
-    run_records::lifecycle(
-        &run.state,
-        run.id,
-        run_records::transition(RunLifecycleKind::Removing, RunStatus::Removing),
-    )
-    .await
-    .unwrap();
-    let response = deletion_response(&run.app, run.id, false).await;
-    assert_status!(response, StatusCode::CONFLICT).await;
-    let response = deletion_response(&run.app, run.id, true).await;
-    assert_status!(response, StatusCode::NO_CONTENT).await;
+/// The `sandbox_cleanup_failed` notices recorded on the run.
+async fn cleanup_failure_notices(run: &DeletionRun) -> usize {
+    run.state
+        .stores
+        .run_summaries
+        .platform_records()
+        .read_after(&run.id, 0)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|stored| {
+            matches!(
+                &stored.record,
+                PlatformRecord::RunNotice(notice)
+                    if notice.code == RunNoticeCode::SandboxCleanupFailed.to_string()
+            )
+        })
+        .count()
+}
+
+async fn assert_run_gone(run: &DeletionRun) {
     let response = run
         .app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(api(&format!("/runs/{}", run.id)))
@@ -309,5 +335,35 @@ async fn only_explicit_force_bypasses_cleanup_failure_for_a_removing_run() {
         .await
         .unwrap();
     assert_status!(response, StatusCode::NOT_FOUND).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn force_keeps_a_run_whose_cleanup_failed_until_a_retry_cleans_it() {
+    let run = completed_deletion_run("echo completed", false).await;
+    let workspace = host_workspace(&run).await;
+    let (obstructed, saved) = obstruct_host_workspace(&workspace);
+    // A Removing run needs no force, and force bypasses only the active-run
+    // check: neither leaves the run's sandboxes behind untracked.
+    run_records::lifecycle(
+        &run.state,
+        run.id,
+        run_records::transition(RunLifecycleKind::Removing, RunStatus::Removing),
+    )
+    .await
+    .unwrap();
+    for force in [false, true] {
+        let response = deletion_response(&run.app, run.id, force).await;
+        let error = response_json!(response, StatusCode::CONFLICT).await;
+        let detail = error["errors"][0]["detail"].as_str().unwrap();
+        assert!(detail.contains("Failed to delete the run's sandboxes"));
+        assert!(saved.is_dir());
+    }
+    assert_eq!(cleanup_failure_notices(&run).await, 2);
+    std::fs::remove_file(&obstructed).unwrap();
+    std::fs::rename(saved, &obstructed).unwrap();
+    let response = deletion_response(&run.app, run.id, true).await;
+    assert_status!(response, StatusCode::NO_CONTENT).await;
+    assert!(!workspace.exists());
+    assert_run_gone(&run).await;
     run.state.shutdown.cancel();
 }
