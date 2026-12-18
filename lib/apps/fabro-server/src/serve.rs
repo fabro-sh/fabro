@@ -646,10 +646,10 @@ where
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("creating data directory {}", data_dir.display()))?;
     let database = fabro_db::Database::open(&storage).await?;
-    fabro_vault::import_legacy_json_once(database.pool(), &vault_path)
+    fabro_vault::import_legacy_json_once(database.sqly(), &vault_path)
         .await
         .with_context(|| format!("importing legacy secrets file {}", vault_path.display()))?;
-    let secret_store = fabro_vault::SecretStore::new(database.clone_pool());
+    let secret_store = fabro_vault::SecretStore::new(database.sqly().clone());
     let startup_vault = secret_store
         .snapshot()
         .await

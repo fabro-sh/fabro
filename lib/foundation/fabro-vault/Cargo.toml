@@ -20,11 +20,12 @@ fabro-static = { path = "../fabro-static" }
 fabro-types = { path = "../fabro-types" }
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
+sqly.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]
+fabro-db = { path = "../fabro-db", features = ["test-support"] }
 tempfile = "3"
