@@ -1,62 +1,72 @@
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
-use sqlx::migrate::{Migrate as _, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqly::migrate::Migration;
 use tokio::fs;
 #[cfg(unix)]
 use tokio::task::spawn_blocking;
 use tracing::info;
 
+mod lock;
+mod schema;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+mod text;
+
+pub use lock::{LockScope, lock_scope};
+pub use text::{NulCharacter, reject_nul};
+
+/// Statements that take at least this long log a warning on the
+/// `sqlx::query` target, with their SQL and never their bound values. sqlx
+/// does this by default with this threshold; sqly only when asked.
+const SLOW_STATEMENT_THRESHOLD: Duration = Duration::from_secs(1);
+
 pub type DbPool = sqlx::SqlitePool;
 
-static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+// The schema of each table, as the sqlx migrations that the baseline in
+// `migrations/` replaced created it. Fixtures in other crates install these
+// to get one production table without a filesystem path into this crate.
 
-/// The blob-table migration, exposed so fixtures in other crates can install
-/// the production blob schema without a filesystem path into this crate.
-pub const BLOBS_MIGRATION_SQL: &str = include_str!("../migrations/2026081301_blobs.sql");
+/// The blob-table migration (`blobs`).
+pub const BLOBS_MIGRATION_SQL: &str = include_str!("../sqlx-migrations/2026081301_blobs.sql");
 
-/// The run summary migration, exposed so fixtures in other crates can install
-/// the production schema without a filesystem path into this crate.
-pub const RUNS_MIGRATION_SQL: &str = include_str!("../migrations/2026071104_runs.sql");
+/// The run summary migration (`runs`).
+pub const RUNS_MIGRATION_SQL: &str = include_str!("../sqlx-migrations/2026071104_runs.sql");
 
 /// The migration that drops the legacy run event log and narrows the `runs`
 /// row to its final shape, exposed so fixtures that install
 /// [`RUNS_MIGRATION_SQL`] can apply it next and get the production schema.
 pub const DROP_RUN_EVENTS_MIGRATION_SQL: &str =
-    include_str!("../migrations/2026091803_drop_run_events.sql");
+    include_str!("../sqlx-migrations/2026091803_drop_run_events.sql");
 
-/// The Ask Fabro session record migration, exposed so fixtures in other
-/// crates can install the production schema without a filesystem path into
-/// this crate.
+/// The Ask Fabro session record migration (`run_session_records`).
 pub const RUN_SESSION_RECORDS_MIGRATION_SQL: &str =
-    include_str!("../migrations/2026091101_run_session_records.sql");
+    include_str!("../sqlx-migrations/2026091101_run_session_records.sql");
 
-/// The Ask Fabro session events migration (`run_session_events`), exposed so
-/// fixtures in other crates can install the production schema without a
-/// filesystem path into this crate.
+/// The Ask Fabro session events migration (`run_session_events`).
 pub const RUN_SESSION_EVENTS_MIGRATION_SQL: &str =
-    include_str!("../migrations/2026091802_run_session_events.sql");
+    include_str!("../sqlx-migrations/2026091802_run_session_events.sql");
 
-/// The Petri run record migration (`petri_runs`, `petri_records`), exposed
-/// so fixtures in other crates can install the production schema without a
-/// filesystem path into this crate.
+/// The Petri run record migration (`petri_runs`, `petri_records`).
 pub const PETRI_RECORDS_MIGRATION_SQL: &str =
-    include_str!("../migrations/2026091701_petri_records.sql");
+    include_str!("../sqlx-migrations/2026091701_petri_records.sql");
 
 /// The Petri projection migration (`platform_records`, `petri_projection`,
-/// `petri_stream`), exposed so fixtures in other crates can install the
-/// production schema without a filesystem path into this crate.
+/// `petri_stream`).
 pub const PETRI_PROJECTION_MIGRATION_SQL: &str =
-    include_str!("../migrations/2026091801_petri_projection.sql");
+    include_str!("../sqlx-migrations/2026091801_petri_projection.sql");
 
+/// Fabro's SQLite database, open through both sqlx, which the stores still
+/// query, and sqly, which runs the schema migrations and takes over the
+/// stores as they are ported. Both pools open the same file.
 #[derive(Clone)]
 pub struct Database {
     pool: DbPool,
+    sqly: sqly::Database,
 }
 
 impl Database {
@@ -82,26 +92,48 @@ impl Database {
             .connect_with(options)
             .await
             .with_context(|| format!("opening SQLite database {}", path.display()))?;
+        // Boxed: sqly's connect future holds the options of both its drivers,
+        // which would otherwise grow every future that opens the database.
+        let sqly = Box::pin(
+            sqly::Database::builder()
+                .log_slow_statements(SLOW_STATEMENT_THRESHOLD)
+                .connect(
+                    sqly::SqliteOptions::new(path)
+                        .wal(true)
+                        .synchronous(sqly::SqliteSynchronous::Normal),
+                ),
+        )
+        .await
+        .with_context(|| format!("opening SQLite database {} with sqly", path.display()))?;
 
-        Ok(Self { pool })
+        Ok(Self { pool, sqly })
     }
 
+    /// Brings the schema up to date. A database the sqlx migrations built is
+    /// first stamped with the baseline that replaced them.
     pub async fn migrate(&self) -> anyhow::Result<()> {
-        let applied = applied_migration_versions(&self.pool).await?;
-        self.snapshot_before_new_migrations(&applied)
+        // Boxed: migrating nests sqly's futures deep enough that callers
+        // laying it out inline overflow rustc's query depth limit.
+        Box::pin(self.migrate_to(&schema::migrations())).await
+    }
+
+    async fn migrate_to(&self, migrations: &[Migration]) -> anyhow::Result<()> {
+        let path = self.pool.connect_options().get_filename().to_path_buf();
+        schema::stamp_sqlx_database(&self.sqly, migrations)
+            .await
+            .with_context(|| format!("upgrading SQLite database {}", path.display()))?;
+        let applied = schema::applied_versions(&self.sqly).await?;
+        self.snapshot_before_new_migrations(&applied, migrations)
             .await
             .context("snapshotting SQLite database before migrations")?;
-        MIGRATOR
-            .run(&self.pool)
-            .await
-            .context("running SQLite migrations")
+        schema::migrate(&self.sqly, migrations).await
     }
 
     /// Copy the database aside before applying migrations it has not seen.
     ///
-    /// A binary downgrade after new migrations have been applied fails sqlx's
-    /// startup validation (`migration N was previously applied but is missing
-    /// in the resolved migrations`), so the snapshot written to
+    /// A binary downgrade after new migrations have been applied fails the
+    /// migrator's startup validation (`migration N is newer than target M`),
+    /// so the snapshot written to
     /// [`pre_migration_snapshot_path`] is the operator's rollback artifact:
     /// stop the server, replace the database file with the snapshot (and
     /// delete any `-wal`/`-shm` siblings), and the previous binary boots
@@ -114,10 +146,14 @@ impl Database {
     /// from immediately before the most recent schema change. Failing to
     /// write the snapshot fails the migration: no rollback artifact, no
     /// schema change.
-    async fn snapshot_before_new_migrations(&self, applied: &HashSet<i64>) -> anyhow::Result<()> {
-        let has_pending = MIGRATOR
+    async fn snapshot_before_new_migrations(
+        &self,
+        applied: &[i64],
+        migrations: &[Migration],
+    ) -> anyhow::Result<()> {
+        let has_pending = migrations
             .iter()
-            .any(|migration| !applied.contains(&migration.version));
+            .any(|migration| !applied.contains(&migration.version()));
         if applied.is_empty() || !has_pending {
             return Ok(());
         }
@@ -185,6 +221,11 @@ impl Database {
     pub fn clone_pool(&self) -> DbPool {
         self.pool.clone()
     }
+
+    /// The same database through sqly.
+    pub fn sqly(&self) -> &sqly::Database {
+        &self.sqly
+    }
 }
 
 /// Parse an RFC 3339 timestamp column value into UTC.
@@ -229,27 +270,6 @@ pub fn append_to_path(path: &Path, suffix: &str) -> PathBuf {
     let mut path = path.as_os_str().to_os_string();
     path.push(suffix);
     PathBuf::from(path)
-}
-
-async fn applied_migration_versions(pool: &DbPool) -> anyhow::Result<HashSet<i64>> {
-    let mut conn = pool
-        .acquire()
-        .await
-        .context("acquiring a SQLite connection")?;
-    // Migrator::run performs this same ensure + list as its first step, so
-    // asking the Migrate trait (rather than querying sqlx's bookkeeping
-    // table by hand) cannot drift from what it will actually apply.
-    conn.ensure_migrations_table(&MIGRATOR.table_name)
-        .await
-        .context("ensuring the sqlx migrations table exists")?;
-    let applied = conn
-        .list_applied_migrations(&MIGRATOR.table_name)
-        .await
-        .context("listing applied migration versions")?;
-    Ok(applied
-        .into_iter()
-        .map(|migration| migration.version)
-        .collect())
 }
 
 /// Error writing a consistent single-file SQLite snapshot to a staging path.
@@ -478,6 +498,82 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    // Simulates a binary upgrade: a migration after the baseline is exactly
+    // what a newer binary brings to a database an older one migrated.
+    #[tokio::test]
+    async fn migrate_snapshots_database_before_applying_new_migrations() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("fabro.sqlite3");
+        let snapshot_path = pre_migration_snapshot_path(&db_path);
+        let mut migrations = schema::migrations();
+
+        let database = Database::connect(&db_path).await?;
+        database.migrate_to(&migrations).await?;
+        sqlx::query(
+            "INSERT INTO variables (name, value, created_at, updated_at) \
+             VALUES ('SNAPSHOT_MARKER', 'kept', '2026-07-22T00:00:00Z', '2026-07-22T00:00:00Z')",
+        )
+        .execute(database.pool())
+        .await?;
+        migrations.push(Migration::new(
+            2_099_010_101,
+            "add a table",
+            "CREATE TABLE added_later (id BIGINT PRIMARY KEY)",
+        ));
+
+        database.migrate_to(&migrations).await?;
+
+        assert!(
+            snapshot_path.exists(),
+            "pending migration must snapshot first"
+        );
+        let mode = std::fs::metadata(&snapshot_path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "snapshot must be private");
+        let snapshot = connect_read_only(&snapshot_path).await?;
+        assert!(
+            !table_exists(&snapshot, "added_later").await?,
+            "snapshot must hold the pre-migration schema"
+        );
+        let marker: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM variables WHERE name = 'SNAPSHOT_MARKER'")
+                .fetch_one(&snapshot)
+                .await?;
+        assert_eq!(marker, 1, "snapshot must preserve row data");
+        snapshot.close().await;
+        assert!(
+            table_exists(database.pool(), "added_later").await?,
+            "migration must still apply"
+        );
+
+        // With nothing pending, migrate must not rewrite the snapshot: it
+        // still holds the state from before the most recent schema change.
+        database.migrate_to(&migrations).await?;
+        let snapshot = connect_read_only(&snapshot_path).await?;
+        assert!(
+            !table_exists(&snapshot, "added_later").await?,
+            "no-pending migrate must leave the snapshot untouched"
+        );
+        snapshot.close().await;
+        Ok(())
+    }
+
+    async fn connect_read_only(path: &Path) -> anyhow::Result<DbPool> {
+        Ok(SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path).read_only(true))
+            .await?)
+    }
+
+    async fn table_exists(pool: &DbPool, table: &str) -> anyhow::Result<bool> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await?;
+        Ok(count == 1)
+    }
 
     #[tokio::test]
     async fn snapshot_stays_hidden_until_it_has_private_permissions() -> anyhow::Result<()> {

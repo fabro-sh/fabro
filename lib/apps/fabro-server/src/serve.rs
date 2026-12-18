@@ -663,7 +663,7 @@ where
         &startup_vault,
     )?;
     let webhook_secret_present = startup_vault.get(WEBHOOK_SECRET_ENV).is_some();
-    fabro_variable::import_legacy_json_once(database.pool(), &variables_path)
+    fabro_variable::import_legacy_json_once(database.sqly(), &variables_path)
         .await
         .with_context(|| {
             format!(
@@ -692,7 +692,6 @@ where
                 legacy_automation_dir.display()
             )
         })?;
-    let db_pool = database.clone_pool();
     let max_concurrent_runs = resolved_server_settings.scheduler.max_concurrent_runs;
     // In `--watch-web` mode the build watcher will populate `dist/` shortly
     // after startup. Treat that the same as assets being present so the web
@@ -732,7 +731,7 @@ where
         max_concurrent_runs,
         store,
         artifact_store,
-        db_pool,
+        database,
         preloaded_vault: startup_vault.into_vault(),
         server_secrets,
         env_lookup,

@@ -2,12 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use fabro_db::DbPool;
+use fabro_db::NulCharacter;
 use fabro_types::{Variable, is_env_style_name};
-use sqlx::Row as _;
-use sqlx::sqlite::SqliteRow;
+use sqly::{Database, Row};
 use tokio::fs;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -17,8 +16,11 @@ pub enum Error {
     #[error("variable not found: {0}")]
     NotFound(String),
 
+    #[error(transparent)]
+    Nul(#[from] NulCharacter),
+
     #[error("database error")]
-    Db(#[from] sqlx::Error),
+    Db(#[from] sqly::Error),
 
     #[error("reading legacy variables file {path}")]
     LegacyRead {
@@ -53,7 +55,7 @@ pub enum Error {
         source: chrono::ParseError,
     },
 
-    #[error("variable row count {count} exceeds SQLite integer range")]
+    #[error("variable row count {count} exceeds the 64-bit integer range")]
     RowCountOverflow { count: usize },
 }
 
@@ -75,14 +77,37 @@ struct LegacyVariableEntry {
     updated_at:  DateTime<Utc>,
 }
 
+/// Writes a variable, keeping its stored description when `$3` is NULL and
+/// its creation time when it exists. Binds name, value, description, now.
+const UPSERT_SQL: &str = r"
+    INSERT INTO variables (name, value, description, created_at, updated_at)
+    VALUES ($1, $2, $3, $4, $4)
+    ON CONFLICT(name) DO UPDATE SET
+        value = excluded.value,
+        description = COALESCE(excluded.description, variables.description),
+        updated_at = excluded.updated_at
+    RETURNING description, created_at
+";
+
+/// [`UPSERT_SQL`] for a variable that must already exist: no row back means
+/// it does not.
+const UPDATE_EXISTING_SQL: &str = r"
+    UPDATE variables SET
+        value = $2,
+        description = COALESCE($3, description),
+        updated_at = $4
+    WHERE name = $1
+    RETURNING description, created_at
+";
+
 #[derive(Debug, Clone)]
 pub struct VariableStore {
-    pool: DbPool,
+    db: Database,
 }
 
 impl VariableStore {
-    pub fn new(pool: DbPool) -> Self {
-        Self { pool }
+    pub fn new(db: Database) -> Self {
+        Self { db }
     }
 
     pub async fn set(
@@ -111,76 +136,60 @@ impl VariableStore {
         require_existing: bool,
     ) -> Result<Variable, Error> {
         Self::validate_name(name)?;
+        validate_text(value, description)?;
 
-        let existing = sqlx::query("SELECT description, created_at FROM variables WHERE name = ?")
-            .bind(name)
-            .fetch_optional(&self.pool)
-            .await?;
-
-        if require_existing && existing.is_none() {
-            return Err(Error::NotFound(name.to_string()));
-        }
-
-        let now = Utc::now();
-        let (created_at, description) = match existing {
-            Some(row) => {
-                let created_at_text = row.get::<String, _>("created_at");
-                let created_at = parse_timestamp(name, "created_at", &created_at_text)?;
-                let existing_description: Option<String> = row.get("description");
-                (
-                    created_at,
-                    description.map(str::to_string).or(existing_description),
-                )
-            }
-            None => (now, description.map(str::to_string)),
+        // One statement reads and writes the row, so a concurrent write
+        // cannot slip between reading the stored description and keeping it.
+        let sql = if require_existing {
+            UPDATE_EXISTING_SQL
+        } else {
+            UPSERT_SQL
         };
-        let created_at_text = created_at.to_rfc3339();
-        let updated_at_text = now.to_rfc3339();
-
-        sqlx::query(
-            r"
-            INSERT INTO variables (name, value, description, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                value = excluded.value,
-                description = excluded.description,
-                updated_at = excluded.updated_at
-            ",
-        )
-        .bind(name)
-        .bind(value)
-        .bind(description.as_deref())
-        .bind(created_at_text)
-        .bind(updated_at_text)
-        .execute(&self.pool)
-        .await?;
+        let now = Utc::now();
+        let Some(row) = self
+            .db
+            .query(sql)
+            .bind(name)
+            .bind(value)
+            .bind(description)
+            .bind(now.to_rfc3339())
+            .fetch_optional()
+            .await?
+        else {
+            return Err(Error::NotFound(name.to_string()));
+        };
+        let created_at_text = row.try_get::<String>("created_at")?;
 
         Ok(Variable {
-            name: name.to_string(),
-            value: value.to_string(),
-            description,
-            created_at,
-            updated_at: now,
+            name:        name.to_string(),
+            value:       value.to_string(),
+            description: row.try_get("description")?,
+            created_at:  parse_timestamp(name, "created_at", &created_at_text)?,
+            updated_at:  now,
         })
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<Variable>, Error> {
-        let row = sqlx::query(
-            "SELECT name, value, description, created_at, updated_at FROM variables WHERE name = ?",
-        )
-        .bind(name)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = self
+            .db
+            .query(
+                "SELECT name, value, description, created_at, updated_at FROM variables WHERE name = $1",
+            )
+            .bind(name)
+            .fetch_optional()
+            .await?;
 
         row.as_ref().map(variable_from_row).transpose()
     }
 
     pub async fn list(&self) -> Result<Vec<Variable>, Error> {
-        let rows = sqlx::query(
-            "SELECT name, value, description, created_at, updated_at FROM variables ORDER BY name",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = self
+            .db
+            .query(
+                "SELECT name, value, description, created_at, updated_at FROM variables ORDER BY name",
+            )
+            .fetch_all()
+            .await?;
 
         rows.iter().map(variable_from_row).collect()
     }
@@ -189,21 +198,24 @@ impl VariableStore {
     /// and timestamps. Used to seed the template render context (`{{ vars.*
     /// }}`) at run creation.
     pub async fn value_map(&self) -> Result<HashMap<String, String>, Error> {
-        let rows = sqlx::query("SELECT name, value FROM variables")
-            .fetch_all(&self.pool)
+        let rows = self
+            .db
+            .query("SELECT name, value FROM variables")
+            .fetch_all()
             .await?;
 
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.get("name"), row.get("value")))
-            .collect())
+        rows.iter()
+            .map(|row| Ok((row.try_get("name")?, row.try_get("value")?)))
+            .collect()
     }
 
     pub async fn remove(&self, name: &str) -> Result<(), Error> {
         Self::validate_name(name)?;
-        let result = sqlx::query("DELETE FROM variables WHERE name = ?")
+        let result = self
+            .db
+            .query("DELETE FROM variables WHERE name = $1")
             .bind(name)
-            .execute(&self.pool)
+            .execute()
             .await?;
 
         if result.rows_affected() == 0 {
@@ -223,7 +235,7 @@ impl VariableStore {
 }
 
 pub async fn import_legacy_json_once(
-    pool: &DbPool,
+    db: &Database,
     source_path: impl AsRef<Path>,
 ) -> Result<Option<ImportReport>, Error> {
     let source_path = source_path.as_ref();
@@ -251,25 +263,39 @@ pub async fn import_legacy_json_once(
         }
     }
 
-    let mut transaction = pool.begin().await?;
+    let mut transaction = db.begin_write().await?;
     let mut imported_names = Vec::new();
     let mut skipped_rows = 0usize;
     for name in &names {
         let entry = &entries[name];
-        let result = sqlx::query(
-            r"
+        // The old file store accepted NUL, which the database refuses. The
+        // renamed file keeps the value, so skip the entry rather than keep
+        // the server from starting.
+        if let Err(nul) = validate_text(&entry.value, entry.description.as_deref()) {
+            warn!(
+                source_path = %source_path.display(),
+                variable = %name,
+                field = nul.field,
+                "skipped legacy variable containing a NUL character"
+            );
+            skipped_rows += 1;
+            continue;
+        }
+        let result = transaction
+            .query(
+                r"
             INSERT INTO variables (name, value, description, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT(name) DO NOTHING
             ",
-        )
-        .bind(name)
-        .bind(&entry.value)
-        .bind(entry.description.as_deref())
-        .bind(entry.created_at.to_rfc3339())
-        .bind(entry.updated_at.to_rfc3339())
-        .execute(&mut *transaction)
-        .await?;
+            )
+            .bind(name)
+            .bind(&entry.value)
+            .bind(entry.description.as_deref())
+            .bind(entry.created_at.to_rfc3339())
+            .bind(entry.updated_at.to_rfc3339())
+            .execute()
+            .await?;
 
         if result.rows_affected() == 0 {
             skipped_rows += 1;
@@ -295,7 +321,7 @@ pub async fn import_legacy_json_once(
         imported_rows = report.imported_rows,
         skipped_rows = report.skipped_rows,
         variable_names = ?report.variable_names,
-        "imported legacy variables json into sqlite"
+        "imported legacy variables json into the database"
     );
 
     Ok(Some(report))
@@ -327,17 +353,27 @@ fn row_count(count: usize) -> Result<i64, Error> {
     i64::try_from(count).map_err(|_| Error::RowCountOverflow { count })
 }
 
-fn variable_from_row(row: &SqliteRow) -> Result<Variable, Error> {
-    let name = row.get::<String, _>("name");
-    let created_at_text = row.get::<String, _>("created_at");
-    let updated_at_text = row.get::<String, _>("updated_at");
+/// Every text value a write stores besides the name, which
+/// [`VariableStore::validate_name`] already limits to ASCII.
+fn validate_text(value: &str, description: Option<&str>) -> Result<(), NulCharacter> {
+    fabro_db::reject_nul("value", value)?;
+    if let Some(description) = description {
+        fabro_db::reject_nul("description", description)?;
+    }
+    Ok(())
+}
+
+fn variable_from_row(row: &Row) -> Result<Variable, Error> {
+    let name = row.try_get::<String>("name")?;
+    let created_at_text = row.try_get::<String>("created_at")?;
+    let updated_at_text = row.try_get::<String>("updated_at")?;
     let created_at = parse_timestamp(&name, "created_at", &created_at_text)?;
     let updated_at = parse_timestamp(&name, "updated_at", &updated_at_text)?;
 
     Ok(Variable {
         name,
-        value: row.get("value"),
-        description: row.get("description"),
+        value: row.try_get("value")?,
+        description: row.try_get("description")?,
         created_at,
         updated_at,
     })

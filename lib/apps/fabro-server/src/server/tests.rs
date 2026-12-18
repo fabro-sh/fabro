@@ -2264,7 +2264,7 @@ fn slack_app_state_with_settings_and_secret_sources(
         max_concurrent_runs: 5,
         store,
         artifact_store,
-        db_pool: test_db_pool_for_vault_path(&vault_path).expect("test db pool should build"),
+        database: test_database_for_vault_path(&vault_path).expect("test database should build"),
         preloaded_vault: vault,
         server_secrets: load_test_server_secrets(server_env_path, server_secret_env),
         env_lookup: default_env_lookup(),
@@ -5239,8 +5239,8 @@ fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
             None,
         )
         .expect("test OpenAI credential should be writable");
-    let db_pool = test_db_pool_for_vault_path(&vault_path).expect("test db pool should build");
-    let preloaded_vault = crate::test_support::test_secret_snapshot(db_pool.clone())
+    let database = test_database_for_vault_path(&vault_path).expect("test database should build");
+    let preloaded_vault = crate::test_support::test_secret_snapshot(database.clone_pool())
         .expect("test secret snapshot should build");
     let config = AppStateConfig {
         resolved_settings: resolved_runtime_settings_for_tests(
@@ -5252,7 +5252,7 @@ fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
         max_concurrent_runs: 5,
         store,
         artifact_store,
-        db_pool,
+        database,
         preloaded_vault,
         server_secrets: load_test_server_secrets(server_env_path, HashMap::new()),
         env_lookup: Arc::new(env_lookup),
@@ -11103,8 +11103,8 @@ methods = ["dev-token"]
     let (store, artifact_store) = test_store_bundle();
     let vault_path = test_secret_store_path();
     let server_env_path = vault_path.with_file_name("server.env");
-    let db_pool = test_db_pool_for_vault_path(&vault_path).expect("test db pool should build");
-    let preloaded_vault = crate::test_support::test_secret_snapshot(db_pool.clone())
+    let database = test_database_for_vault_path(&vault_path).expect("test database should build");
+    let preloaded_vault = crate::test_support::test_secret_snapshot(database.clone_pool())
         .expect("test secret snapshot should build");
     let Err(err) = build_app_state(AppStateConfig {
         resolved_settings: resolved_runtime_settings_for_tests(
@@ -11116,7 +11116,7 @@ methods = ["dev-token"]
         max_concurrent_runs: 5,
         store,
         artifact_store,
-        db_pool,
+        database,
         preloaded_vault,
         server_secrets: ServerSecrets::load(server_env_path, HashMap::new()).unwrap(),
         env_lookup: default_env_lookup(),
@@ -11171,7 +11171,7 @@ fn slack_service_respects_disabled_server_config_even_with_vault_tokens() {
         max_concurrent_runs: 5,
         store,
         artifact_store,
-        db_pool: test_db_pool_for_vault_path(&vault_path).expect("test db pool should build"),
+        database: test_database_for_vault_path(&vault_path).expect("test database should build"),
         preloaded_vault: vault,
         server_secrets: load_test_server_secrets(
             tempfile::tempdir().unwrap().path().join("server.env"),

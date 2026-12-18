@@ -2233,7 +2233,10 @@ version = "0.449.0-nightly.1"
 dependencies = [
  "anyhow",
  "chrono",
+ "fabro-db",
+ "fabro-static",
  "sqlx",
+ "sqly",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2913,7 +2916,7 @@ dependencies = [
  "fabro-types",
  "serde",
  "serde_json",
- "sqlx",
+ "sqly",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -7037,6 +7040,7 @@ dependencies = [
  "log",
  "memchr",
  "percent-encoding",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7046,6 +7050,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -7078,6 +7083,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx-core",
+ "sqlx-postgres",
  "sqlx-sqlite",
  "syn",
  "thiserror 2.0.18",
@@ -7167,6 +7173,23 @@ dependencies = [
  "sqlx-core",
  "thiserror 2.0.18",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "sqly"
+version = "0.1.0"
+source = "git+https://github.com/lithoscomputer/sqly?rev=0ee4ac21d18df99b0692f6f0d009f020cc1bab01#0ee4ac21d18df99b0692f6f0d009f020cc1bab01"
+dependencies = [
+ "async-stream",
+ "futures-core",
+ "futures-util",
+ "hashlink 0.11.1",
+ "log",
+ "percent-encoding",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
  "url",
 ]
 

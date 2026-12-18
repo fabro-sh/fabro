@@ -146,6 +146,24 @@ async fn variables_validate_names_and_allow_empty_values() {
         .expect("POST /variables should route");
     response_status(invalid, StatusCode::BAD_REQUEST, "POST /api/v1/variables").await;
 
+    let nul = app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/variables",
+            &serde_json::json!({
+                "name": "HAS_NUL",
+                "value": "a\u{0}b"
+            }),
+        ))
+        .await
+        .expect("POST /variables should route");
+    let body = response_json(nul, StatusCode::BAD_REQUEST, "POST /api/v1/variables").await;
+    assert_eq!(
+        body["errors"][0]["detail"],
+        "value contains a NUL character"
+    );
+
     let invalid_get = app
         .clone()
         .oneshot(empty_request(Method::GET, "/variables/1BAD"))

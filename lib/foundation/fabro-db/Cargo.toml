@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 publish = false
 license.workspace = true
-description = "SQLite storage foundation for Fabro"
+description = "Database foundation for Fabro: SQLite today, PostgreSQL through sqly"
 
 [lib]
 doctest = false
@@ -12,14 +12,20 @@ doctest = false
 [lints]
 workspace = true
 
+[features]
+test-support = ["dep:fabro-static"]
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+fabro-static = { path = "../fabro-static", optional = true }
 sqlx.workspace = true
+sqly.workspace = true
 tempfile = "3"
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fabro-db = { path = ".", features = ["test-support"] }
 tokio = { workspace = true, features = ["macros"] }
