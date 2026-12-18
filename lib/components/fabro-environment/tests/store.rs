@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use fabro_db::test_support::TestDatabase;
 use fabro_environment::{
     EnvironmentDraft, EnvironmentId, EnvironmentStore, EnvironmentStoreError,
     import_legacy_directory_once, seed_default_environment, seed_environments,
@@ -14,19 +15,18 @@ use fabro_types::settings::run::{
 };
 use tokio::fs;
 
+/// A store on a fresh database, and a directory for legacy files.
 struct TestStore {
     dir:   tempfile::TempDir,
-    pool:  fabro_db::DbPool,
+    db:    TestDatabase,
     store: EnvironmentStore,
 }
 
 async fn test_store(local_enabled: bool) -> anyhow::Result<TestStore> {
     let dir = tempfile::tempdir()?;
-    let database = fabro_db::Database::connect(dir.path().join("fabro.sqlite3")).await?;
-    database.migrate().await?;
-    let pool = database.clone_pool();
-    let store = EnvironmentStore::load(pool.clone(), local_enabled).await?;
-    Ok(TestStore { dir, pool, store })
+    let db = TestDatabase::new().await;
+    let store = EnvironmentStore::load((*db).clone(), local_enabled).await?;
+    Ok(TestStore { dir, db, store })
 }
 
 fn settings(provider: SandboxProviderKind) -> EnvironmentSettings {
@@ -57,7 +57,7 @@ async fn new_store_lists_only_synthetic_local_when_enabled() -> anyhow::Result<(
         vec!["local"],
         "local should be synthesized, not persisted"
     );
-    assert_eq!(sql_environment_count(&enabled.pool).await?, 0);
+    assert_eq!(sql_environment_count(&enabled.db).await?, 0);
 
     let disabled = test_store(false).await?;
     assert!(disabled.store.list().is_empty());
@@ -69,12 +69,12 @@ async fn new_store_lists_only_synthetic_local_when_enabled() -> anyhow::Result<(
 async fn seed_default_is_idempotent_and_reopen_loads_sql_rows() -> anyhow::Result<()> {
     let test = test_store(true).await?;
 
-    seed_environments(&test.pool).await?;
-    seed_environments(&test.pool).await?;
+    seed_environments(&test.db).await?;
+    seed_environments(&test.db).await?;
 
-    let reopened = EnvironmentStore::load(test.pool.clone(), true).await?;
+    let reopened = EnvironmentStore::load((*test.db).clone(), true).await?;
     assert_eq!(environment_ids(&reopened), vec!["default", "local"]);
-    assert_eq!(sql_environment_count(&test.pool).await?, 1);
+    assert_eq!(sql_environment_count(&test.db).await?, 1);
 
     Ok(())
 }
@@ -96,7 +96,7 @@ async fn create_get_replace_delete_and_reload_round_trip_sql_rows() -> anyhow::R
         created.revision
     );
 
-    let reopened = EnvironmentStore::load(test.pool.clone(), true).await?;
+    let reopened = EnvironmentStore::load((*test.db).clone(), true).await?;
     assert_eq!(
         reopened
             .get(&EnvironmentId::new("custom").expect("valid id"))
@@ -131,7 +131,7 @@ async fn create_get_replace_delete_and_reload_round_trip_sql_rows() -> anyhow::R
     test.store.delete(&created.id, &replaced.revision).await?;
     assert!(test.store.get(&created.id).is_none());
     assert!(
-        EnvironmentStore::load(test.pool.clone(), true)
+        EnvironmentStore::load((*test.db).clone(), true)
             .await?
             .get(&created.id)
             .is_none()
@@ -143,8 +143,8 @@ async fn create_get_replace_delete_and_reload_round_trip_sql_rows() -> anyhow::R
 #[tokio::test]
 async fn default_is_deletable() -> anyhow::Result<()> {
     let test = test_store(true).await?;
-    seed_default_environment(&test.pool, SandboxProviderKind::DOCKER).await?;
-    let store = EnvironmentStore::load(test.pool.clone(), true).await?;
+    seed_default_environment(&test.db, SandboxProviderKind::DOCKER).await?;
+    let store = EnvironmentStore::load((*test.db).clone(), true).await?;
     let default = store
         .get(&EnvironmentId::new("default").expect("valid id"))
         .expect("default should be seeded");
@@ -152,7 +152,7 @@ async fn default_is_deletable() -> anyhow::Result<()> {
     store.delete(&default.id, &default.revision).await?;
 
     assert!(store.get(&default.id).is_none());
-    assert_eq!(sql_environment_count(&test.pool).await?, 0);
+    assert_eq!(sql_environment_count(&test.db).await?, 0);
 
     Ok(())
 }
@@ -185,7 +185,7 @@ async fn maps_network_lifecycle_and_inline_dockerfile_round_trip() -> anyhow::Re
             settings,
         })
         .await?;
-    let reloaded = EnvironmentStore::load(test.pool.clone(), true)
+    let reloaded = EnvironmentStore::load((*test.db).clone(), true)
         .await?
         .get(&created.id)
         .expect("rich environment should reload");
@@ -213,7 +213,7 @@ async fn direct_create_rejects_dockerfile_path_without_reading_it() -> anyhow::R
         .expect_err("path Dockerfile should be rejected");
 
     assert!(matches!(err, EnvironmentStoreError::Validation { .. }));
-    assert_eq!(sql_environment_count(&test.pool).await?, 0);
+    assert_eq!(sql_environment_count(&test.db).await?, 0);
 
     Ok(())
 }
@@ -222,10 +222,10 @@ async fn direct_create_rejects_dockerfile_path_without_reading_it() -> anyhow::R
 async fn legacy_import_missing_directory_is_noop() -> anyhow::Result<()> {
     let test = test_store(true).await?;
     let report =
-        import_legacy_directory_once(&test.pool, test.dir.path().join("environments")).await?;
+        import_legacy_directory_once(&test.db, test.dir.path().join("environments")).await?;
 
     assert!(report.is_none());
-    assert_eq!(sql_environment_count(&test.pool).await?, 0);
+    assert_eq!(sql_environment_count(&test.db).await?, 0);
 
     Ok(())
 }
@@ -256,10 +256,10 @@ cpu = 99
     )
     .await?;
 
-    let report = import_legacy_directory_once(&test.pool, &environment_dir)
+    let report = import_legacy_directory_once(&test.db, &environment_dir)
         .await?
         .expect("legacy directory should import");
-    let second = import_legacy_directory_once(&test.pool, &environment_dir).await?;
+    let second = import_legacy_directory_once(&test.db, &environment_dir).await?;
 
     assert_eq!(report.imported_rows, 1);
     assert_eq!(report.skipped_rows, 1);
@@ -268,7 +268,7 @@ cpu = 99
     assert!(!environment_dir.exists());
     assert!(report.backup_path.exists());
 
-    let store = EnvironmentStore::load(test.pool.clone(), true).await?;
+    let store = EnvironmentStore::load((*test.db).clone(), true).await?;
     assert_eq!(environment_ids(&store), vec!["cloud", "local"]);
     assert_eq!(
         store
@@ -279,7 +279,7 @@ cpu = 99
             .cpu,
         Some(3)
     );
-    assert_eq!(sql_environment_count(&test.pool).await?, 1);
+    assert_eq!(sql_environment_count(&test.db).await?, 1);
 
     Ok(())
 }
@@ -314,7 +314,7 @@ path = "Dockerfile"
     )
     .await?;
 
-    let report = import_legacy_directory_once(&test.pool, &environment_dir)
+    let report = import_legacy_directory_once(&test.db, &environment_dir)
         .await?
         .expect("legacy directory should import");
 
@@ -322,7 +322,7 @@ path = "Dockerfile"
     assert_eq!(report.skipped_rows, 1);
     assert_eq!(report.environment_ids, vec!["with-dockerfile"]);
 
-    let store = EnvironmentStore::load(test.pool.clone(), true).await?;
+    let store = EnvironmentStore::load((*test.db).clone(), true).await?;
     assert_eq!(
         store
             .get(&EnvironmentId::new("existing").expect("valid id"))
@@ -340,6 +340,98 @@ path = "Dockerfile"
             .dockerfile,
         Some(DockerfileSource::Inline("FROM alpine\n".to_string()))
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn nul_characters_are_rejected_before_writing() -> anyhow::Result<()> {
+    let test = test_store(true).await?;
+    let base = settings(SandboxProviderKind::DOCKER);
+    let cases = [
+        ("cwd", EnvironmentSettings {
+            cwd: Some("/work\0space".to_string()),
+            ..base.clone()
+        }),
+        ("image.docker", EnvironmentSettings {
+            image: EnvironmentImageSettings {
+                docker:     Some("alpine\0".to_string()),
+                dockerfile: None,
+            },
+            ..base.clone()
+        }),
+        ("image.dockerfile", EnvironmentSettings {
+            image: EnvironmentImageSettings {
+                docker:     None,
+                dockerfile: Some(DockerfileSource::Inline("FROM alpine\0\n".to_string())),
+            },
+            ..base.clone()
+        }),
+        ("labels", EnvironmentSettings {
+            labels: HashMap::from([("team".to_string(), "a\0b".to_string())]),
+            ..base.clone()
+        }),
+        ("env", EnvironmentSettings {
+            env: HashMap::from([("TOKEN".to_string(), InterpString::parse("a\0b"))]),
+            ..base
+        }),
+    ];
+    for (field, settings) in cases {
+        let nul = EnvironmentDraft {
+            id: EnvironmentId::new("nul").expect("valid id"),
+            settings,
+        };
+        let err = test
+            .store
+            .create(nul)
+            .await
+            .expect_err("a NUL character should be rejected");
+        assert_eq!(err.to_string(), format!("{field} contains a NUL character"));
+    }
+
+    let created = test
+        .store
+        .create(draft("nul", SandboxProviderKind::DOCKER))
+        .await?;
+    let mut nul = settings(SandboxProviderKind::DOCKER);
+    nul.cwd = Some("/work\0space".to_string());
+    let err = test
+        .store
+        .replace(&created.id, &created.revision, nul)
+        .await
+        .expect_err("a NUL character should be rejected");
+    assert_eq!(err.to_string(), "cwd contains a NUL character");
+
+    let reloaded = EnvironmentStore::load((*test.db).clone(), false).await?;
+    assert_eq!(reloaded.list(), vec![created]);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_import_skips_environments_with_nul_characters_and_imports_the_rest()
+-> anyhow::Result<()> {
+    let test = test_store(true).await?;
+    let environment_dir = test.dir.path().join("environments");
+    fs::create_dir(&environment_dir).await?;
+    fs::write(environment_dir.join("clean.toml"), r#"provider = "docker""#).await?;
+    fs::write(
+        environment_dir.join("nul.toml"),
+        r#"
+provider = "docker"
+cwd = "/work\u0000space"
+"#,
+    )
+    .await?;
+
+    let report = import_legacy_directory_once(&test.db, &environment_dir)
+        .await?
+        .expect("legacy directory should import");
+
+    assert_eq!(report.environment_ids, vec!["clean"]);
+    assert_eq!(report.skipped_rows, 1);
+    assert!(report.backup_path.join("nul.toml").exists());
+    assert_eq!(sql_environment_count(&test.db).await?, 1);
 
     Ok(())
 }
@@ -382,7 +474,7 @@ async fn assert_invalid_legacy_import_leaves_source_directory(
     fs::create_dir(&environment_dir).await?;
     fs::write(environment_dir.join(file_name), content).await?;
 
-    let Err(err) = import_legacy_directory_once(&test.pool, &environment_dir).await else {
+    let Err(err) = import_legacy_directory_once(&test.db, &environment_dir).await else {
         panic!("{case} should fail import");
     };
 
@@ -393,7 +485,7 @@ async fn assert_invalid_legacy_import_leaves_source_directory(
         "{case} should not create a backup"
     );
     assert_eq!(
-        sql_environment_count(&test.pool).await?,
+        sql_environment_count(&test.db).await?,
         0,
         "{case} should not import rows"
     );
@@ -409,10 +501,12 @@ fn environment_ids(store: &EnvironmentStore) -> Vec<String> {
         .collect()
 }
 
-async fn sql_environment_count(pool: &fabro_db::DbPool) -> anyhow::Result<i64> {
-    Ok(sqlx::query_scalar("SELECT COUNT(*) FROM environments")
-        .fetch_one(pool)
-        .await?)
+async fn sql_environment_count(db: &sqly::Database) -> anyhow::Result<i64> {
+    Ok(db
+        .query("SELECT COUNT(*) AS count FROM environments")
+        .fetch_one()
+        .await?
+        .try_get("count")?)
 }
 
 async fn legacy_backups(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {

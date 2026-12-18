@@ -8,16 +8,15 @@ use fabro_config::{
     EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer, EnvironmentLifecycleLayer,
     EnvironmentNetworkLayer, EnvironmentResourcesLayer, MergeMap, StickyMap,
 };
-use fabro_db::DbPool;
+use fabro_db::{NulCharacter, reject_nul};
 use fabro_types::settings::run::{DockerfileSource, EnvironmentSettings};
 use fabro_types::settings::{Duration, InterpString, Size};
 use fabro_types::{BundledProvider, SandboxProviderKind};
 use serde::de::DeserializeOwned;
-use sqlx::Row as _;
-use sqlx::sqlite::SqliteRow;
+use sqly::{Database, Query, Row};
 use tokio::fs;
 use tokio::sync::Mutex;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     Environment, EnvironmentDraft, EnvironmentId, EnvironmentRevision, EnvironmentStoreError,
@@ -27,8 +26,8 @@ use crate::{
 /// Built-in default environment seeded by install/test setup. The server itself
 /// never seeds during normal startup: an uninstalled instance has no persisted
 /// managed environments, and a run that selects an absent environment fails
-/// explicitly. `local` is intentionally absent from SQLite because it is a
-/// reserved, in-memory environment.
+/// explicitly. `local` is intentionally absent from the database because it is
+/// a reserved, in-memory environment.
 pub const DEFAULT_ENVIRONMENT_ID: &str = "default";
 
 /// `local` is a reserved environment: it is synthesized in memory only when the
@@ -85,7 +84,7 @@ stop_on_terminal = true
 
 #[derive(Debug)]
 pub struct EnvironmentStore {
-    pool:      DbPool,
+    db:        Database,
     mutations: Mutex<()>,
     state:     std::sync::RwLock<CatalogState>,
 }
@@ -153,12 +152,12 @@ fn build_catalog_layer(
 }
 
 impl EnvironmentStore {
-    /// Load all persisted environments from SQLite and build the synchronous
-    /// in-memory catalog cache used by request paths.
-    pub async fn load(pool: DbPool, local_enabled: bool) -> Result<Self, EnvironmentStoreError> {
-        let environments = load_environments(&pool, local_enabled).await?;
+    /// Load all persisted environments from the database and build the
+    /// synchronous in-memory catalog cache used by request paths.
+    pub async fn load(db: Database, local_enabled: bool) -> Result<Self, EnvironmentStoreError> {
+        let environments = load_environments(&db, local_enabled).await?;
         Ok(Self {
-            pool,
+            db,
             mutations: Mutex::new(()),
             state: std::sync::RwLock::new(CatalogState::new(environments)),
         })
@@ -192,13 +191,16 @@ impl EnvironmentStore {
             return Err(EnvironmentStoreError::Reserved { id });
         }
         let environment = Environment::from_settings(id.clone(), &settings)?;
+        reject_nul_text(&environment)?;
+        let row = EnvironmentSqlRow::from_environment(&environment)?;
 
         let _mutation = self.mutations.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        if !insert_environment_ignoring_conflict(&mut transaction, &environment).await? {
+        let result = bind_environment(self.db.query(INSERT_ENVIRONMENT_IGNORE_CONFLICT_SQL), row)
+            .execute()
+            .await?;
+        if result.rows_affected() == 0 {
             return Err(EnvironmentStoreError::AlreadyExists { id });
         }
-        transaction.commit().await?;
         self.write_state().insert(environment.clone());
         Ok(environment)
     }
@@ -213,11 +215,17 @@ impl EnvironmentStore {
             return Err(EnvironmentStoreError::Reserved { id: id.clone() });
         }
         let environment = Environment::from_settings(id.clone(), &settings)?;
+        reject_nul_text(&environment)?;
+        let row = EnvironmentSqlRow::from_environment(&environment)?;
 
         let _mutation = self.mutations.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        update_environment(&mut transaction, &environment, expected).await?;
-        transaction.commit().await?;
+        let result = bind_environment(self.db.query(UPDATE_ENVIRONMENT_SQL), row)
+            .bind(expected.as_str())
+            .execute()
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(revision_mismatch_error(&self.db, id, expected).await?);
+        }
         self.write_state().insert(environment.clone());
         Ok(environment)
     }
@@ -235,16 +243,16 @@ impl EnvironmentStore {
         }
 
         let _mutation = self.mutations.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        let result = sqlx::query("DELETE FROM environments WHERE id = ? AND revision = ?")
+        let result = self
+            .db
+            .query("DELETE FROM environments WHERE id = $1 AND revision = $2")
             .bind(id.as_str())
             .bind(expected.as_str())
-            .execute(&mut *transaction)
+            .execute()
             .await?;
         if result.rows_affected() == 0 {
-            return Err(revision_mismatch_error(&mut transaction, id, expected).await?);
+            return Err(revision_mismatch_error(&self.db, id, expected).await?);
         }
-        transaction.commit().await?;
         self.write_state().remove(id);
         Ok(())
     }
@@ -255,11 +263,12 @@ impl EnvironmentStore {
 }
 
 async fn load_environments(
-    pool: &DbPool,
+    db: &Database,
     local_enabled: bool,
 ) -> Result<HashMap<EnvironmentId, Environment>, EnvironmentStoreError> {
-    let rows = sqlx::query(
-        r"
+    let rows = db
+        .query(
+            r"
         SELECT
             id,
             revision,
@@ -280,9 +289,9 @@ async fn load_environments(
         FROM environments
         ORDER BY id
         ",
-    )
-    .fetch_all(pool)
-    .await?;
+        )
+        .fetch_all()
+        .await?;
 
     let mut environments = HashMap::new();
     for row in rows {
@@ -296,34 +305,34 @@ async fn load_environments(
     Ok(environments)
 }
 
-fn environment_from_row(row: &SqliteRow) -> Result<Environment, EnvironmentStoreError> {
-    let id_text = row.get::<String, _>("id");
+fn environment_from_row(row: &Row) -> Result<Environment, EnvironmentStoreError> {
+    let id_text = row.try_get::<String>("id")?;
     let id = EnvironmentId::new(id_text)?;
-    let revision_text = row.get::<String, _>("revision");
+    let revision_text = row.try_get::<String>("revision")?;
     let revision = EnvironmentRevision::from_str(&revision_text).map_err(|source| {
         EnvironmentStoreError::InvalidRevision {
             id: id.clone(),
             source,
         }
     })?;
-    let network_allow_json = row.get::<String, _>("network_allow_json");
-    let labels_json = row.get::<String, _>("labels_json");
-    let env_json = row.get::<String, _>("env_json");
+    let network_allow_json = row.try_get::<String>("network_allow_json")?;
+    let labels_json = row.try_get::<String>("labels_json")?;
+    let env_json = row.try_get::<String>("env_json")?;
     let layer = EnvironmentLayer {
-        provider:  Some(row.get("provider")),
-        cwd:       row.get("cwd"),
-        image:     image_layer_from_row(row),
+        provider:  Some(row.try_get("provider")?),
+        cwd:       row.try_get("cwd")?,
+        image:     image_layer_from_row(row)?,
         resources: resources_layer_from_row(row)?,
         network:   Some(EnvironmentNetworkLayer {
-            mode:  Some(row.get("network_mode")),
+            mode:  Some(row.try_get("network_mode")?),
             allow: decode_json("network_allow_json", &network_allow_json)?,
         }),
         lifecycle: Some(EnvironmentLifecycleLayer {
-            preserve:         Some(row.get("lifecycle_preserve")),
-            stop_on_terminal: Some(row.get("lifecycle_stop_on_terminal")),
+            preserve:         Some(row.try_get("lifecycle_preserve")?),
+            stop_on_terminal: Some(row.try_get("lifecycle_stop_on_terminal")?),
             auto_stop:        parse_duration(
                 "lifecycle_auto_stop",
-                row.get("lifecycle_auto_stop"),
+                row.try_get("lifecycle_auto_stop")?,
             )?,
         }),
         labels:    StickyMap::from(decode_json::<HashMap<String, String>>(
@@ -336,24 +345,24 @@ fn environment_from_row(row: &SqliteRow) -> Result<Environment, EnvironmentStore
     Environment::from_row(id, revision, &layer)
 }
 
-fn image_layer_from_row(row: &SqliteRow) -> Option<EnvironmentImageLayer> {
-    let docker: Option<String> = row.get("image_docker");
-    let dockerfile_inline: Option<String> = row.get("image_dockerfile_inline");
+fn image_layer_from_row(row: &Row) -> Result<Option<EnvironmentImageLayer>, EnvironmentStoreError> {
+    let docker: Option<String> = row.try_get("image_docker")?;
+    let dockerfile_inline: Option<String> = row.try_get("image_dockerfile_inline")?;
     if docker.is_none() && dockerfile_inline.is_none() {
-        return None;
+        return Ok(None);
     }
-    Some(EnvironmentImageLayer {
+    Ok(Some(EnvironmentImageLayer {
         docker,
         dockerfile: dockerfile_inline.map(EnvironmentDockerfileLayer::Inline),
-    })
+    }))
 }
 
 fn resources_layer_from_row(
-    row: &SqliteRow,
+    row: &Row,
 ) -> Result<Option<EnvironmentResourcesLayer>, EnvironmentStoreError> {
-    let cpu: Option<i32> = row.get("resources_cpu");
-    let memory = parse_size("resources_memory", row.get("resources_memory"))?;
-    let disk = parse_size("resources_disk", row.get("resources_disk"))?;
+    let cpu: Option<i32> = row.try_get("resources_cpu")?;
+    let memory = parse_size("resources_memory", row.try_get("resources_memory")?)?;
+    let disk = parse_size("resources_disk", row.try_get("resources_disk")?)?;
     if cpu.is_none() && memory.is_none() && disk.is_none() {
         return Ok(None);
     }
@@ -394,15 +403,16 @@ fn parse_duration(
 }
 
 async fn current_revision(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    db: &Database,
     id: &EnvironmentId,
 ) -> Result<Option<EnvironmentRevision>, EnvironmentStoreError> {
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT revision FROM environments WHERE id = ?")
-            .bind(id.as_str())
-            .fetch_optional(&mut **transaction)
-            .await?;
-    current
+    let row = db
+        .query("SELECT revision FROM environments WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_optional()
+        .await?;
+    row.map(|row| row.try_get::<String>("revision"))
+        .transpose()?
         .map(|revision| {
             EnvironmentRevision::from_str(&revision).map_err(|source| {
                 EnvironmentStoreError::InvalidRevision {
@@ -415,11 +425,11 @@ async fn current_revision(
 }
 
 async fn revision_mismatch_error(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    db: &Database,
     id: &EnvironmentId,
     expected: &EnvironmentRevision,
 ) -> Result<EnvironmentStoreError, EnvironmentStoreError> {
-    let Some(actual) = current_revision(transaction, id).await? else {
+    let Some(actual) = current_revision(db, id).await? else {
         return Err(EnvironmentStoreError::NotFound { id: id.clone() });
     };
     Ok(EnvironmentStoreError::StaleRevision {
@@ -429,82 +439,63 @@ async fn revision_mismatch_error(
     })
 }
 
-async fn insert_environment_ignoring_conflict(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    environment: &Environment,
-) -> Result<bool, EnvironmentStoreError> {
-    let result = execute_environment_insert_sql(
-        transaction,
-        environment,
-        INSERT_ENVIRONMENT_IGNORE_CONFLICT_SQL,
-    )
-    .await?;
-    Ok(result > 0)
-}
-
-async fn execute_environment_insert_sql(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    environment: &Environment,
-    sql: &'static str,
-) -> Result<u64, EnvironmentStoreError> {
-    let row = EnvironmentSqlRow::from_environment(environment)?;
-    let result = sqlx::query(sql)
-        .bind(row.id)
-        .bind(row.revision)
-        .bind(row.provider)
-        .bind(row.cwd)
-        .bind(row.image_docker)
-        .bind(row.image_dockerfile_inline)
-        .bind(row.resources_cpu)
-        .bind(row.resources_memory)
-        .bind(row.resources_disk)
-        .bind(row.network_mode)
-        .bind(row.network_allow_json)
-        .bind(row.lifecycle_preserve)
-        .bind(row.lifecycle_stop_on_terminal)
-        .bind(row.lifecycle_auto_stop)
-        .bind(row.labels_json)
-        .bind(row.env_json)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(result.rows_affected())
-}
-
-async fn update_environment(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    environment: &Environment,
-    expected: &EnvironmentRevision,
-) -> Result<(), EnvironmentStoreError> {
-    let row = EnvironmentSqlRow::from_environment(environment)?;
-    let result = sqlx::query(UPDATE_ENVIRONMENT_SQL)
-        .bind(row.revision)
-        .bind(row.provider)
-        .bind(row.cwd)
-        .bind(row.image_docker)
-        .bind(row.image_dockerfile_inline)
-        .bind(row.resources_cpu)
-        .bind(row.resources_memory)
-        .bind(row.resources_disk)
-        .bind(row.network_mode)
-        .bind(row.network_allow_json)
-        .bind(row.lifecycle_preserve)
-        .bind(row.lifecycle_stop_on_terminal)
-        .bind(row.lifecycle_auto_stop)
-        .bind(row.labels_json)
-        .bind(row.env_json)
-        .bind(row.id)
-        .bind(expected.as_str())
-        .execute(&mut **transaction)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(revision_mismatch_error(transaction, &environment.id, expected).await?);
+/// Fails when a text value the environment writes holds a NUL character.
+/// PostgreSQL cannot store one in text, and no path, image reference,
+/// Dockerfile, label or environment variable can carry one anyway.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "checking InterpString source text, which is what the store writes"
+)]
+fn reject_nul_text(environment: &Environment) -> Result<(), NulCharacter> {
+    let settings = &environment.settings;
+    if let Some(cwd) = &settings.cwd {
+        reject_nul("cwd", cwd)?;
+    }
+    if let Some(docker) = &settings.image.docker {
+        reject_nul("image.docker", docker)?;
+    }
+    if let Some(DockerfileSource::Inline(dockerfile)) = &settings.image.dockerfile {
+        reject_nul("image.dockerfile", dockerfile)?;
+    }
+    for allow in &settings.network.allow {
+        reject_nul("network.allow", allow)?;
+    }
+    for (key, value) in &settings.labels {
+        reject_nul("labels", key)?;
+        reject_nul("labels", value)?;
+    }
+    for (key, value) in &settings.env {
+        reject_nul("env", key)?;
+        reject_nul("env", &value.as_source())?;
     }
     Ok(())
 }
 
+/// Binds the shared placeholder order of
+/// [`INSERT_ENVIRONMENT_IGNORE_CONFLICT_SQL`] and [`UPDATE_ENVIRONMENT_SQL`]:
+/// the fifteen value columns first, then `id`.
+fn bind_environment(query: Query<'_, Row>, row: EnvironmentSqlRow) -> Query<'_, Row> {
+    query
+        .bind(row.revision)
+        .bind(row.provider)
+        .bind(row.cwd)
+        .bind(row.image_docker)
+        .bind(row.image_dockerfile_inline)
+        .bind(row.resources_cpu)
+        .bind(row.resources_memory)
+        .bind(row.resources_disk)
+        .bind(row.network_mode)
+        .bind(row.network_allow_json)
+        .bind(row.lifecycle_preserve)
+        .bind(row.lifecycle_stop_on_terminal)
+        .bind(row.lifecycle_auto_stop)
+        .bind(row.labels_json)
+        .bind(row.env_json)
+        .bind(row.id)
+}
+
 const INSERT_ENVIRONMENT_IGNORE_CONFLICT_SQL: &str = r"
 INSERT INTO environments (
-    id,
     revision,
     provider,
     cwd,
@@ -519,30 +510,31 @@ INSERT INTO environments (
     lifecycle_stop_on_terminal,
     lifecycle_auto_stop,
     labels_json,
-    env_json
+    env_json,
+    id
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 ON CONFLICT(id) DO NOTHING
 ";
 
 const UPDATE_ENVIRONMENT_SQL: &str = r"
 UPDATE environments SET
-    revision = ?,
-    provider = ?,
-    cwd = ?,
-    image_docker = ?,
-    image_dockerfile_inline = ?,
-    resources_cpu = ?,
-    resources_memory = ?,
-    resources_disk = ?,
-    network_mode = ?,
-    network_allow_json = ?,
-    lifecycle_preserve = ?,
-    lifecycle_stop_on_terminal = ?,
-    lifecycle_auto_stop = ?,
-    labels_json = ?,
-    env_json = ?
-WHERE id = ? AND revision = ?
+    revision = $1,
+    provider = $2,
+    cwd = $3,
+    image_docker = $4,
+    image_dockerfile_inline = $5,
+    resources_cpu = $6,
+    resources_memory = $7,
+    resources_disk = $8,
+    network_mode = $9,
+    network_allow_json = $10,
+    lifecycle_preserve = $11,
+    lifecycle_stop_on_terminal = $12,
+    lifecycle_auto_stop = $13,
+    labels_json = $14,
+    env_json = $15
+WHERE id = $16 AND revision = $17
 ";
 
 struct EnvironmentSqlRow {
@@ -598,12 +590,12 @@ impl EnvironmentSqlRow {
     }
 }
 
-pub async fn seed_environments(pool: &DbPool) -> Result<(), EnvironmentStoreError> {
-    seed_default_environment(pool, SandboxProviderKind::DOCKER).await
+pub async fn seed_environments(db: &Database) -> Result<(), EnvironmentStoreError> {
+    seed_default_environment(db, SandboxProviderKind::DOCKER).await
 }
 
 pub async fn seed_default_environment(
-    pool: &DbPool,
+    db: &Database,
     provider: SandboxProviderKind,
 ) -> Result<(), EnvironmentStoreError> {
     let content = match provider.bundled() {
@@ -632,15 +624,16 @@ pub async fn seed_default_environment(
         EnvironmentId::new(DEFAULT_ENVIRONMENT_ID).expect("default environment id is valid"),
         &settings,
     )?;
-    let mut transaction = pool.begin().await?;
-    insert_environment_ignoring_conflict(&mut transaction, &environment).await?;
-    transaction.commit().await?;
+    let row = EnvironmentSqlRow::from_environment(&environment)?;
+    bind_environment(db.query(INSERT_ENVIRONMENT_IGNORE_CONFLICT_SQL), row)
+        .execute()
+        .await?;
 
     Ok(())
 }
 
 pub async fn import_legacy_directory_once(
-    pool: &DbPool,
+    db: &Database,
     source_dir: impl AsRef<Path>,
 ) -> Result<Option<ImportReport>, EnvironmentStoreError> {
     let source_dir = source_dir.as_ref();
@@ -648,14 +641,33 @@ pub async fn import_legacy_directory_once(
     let Some(paths) = paths else {
         return Ok(None);
     };
-    let existing_ids = existing_environment_ids(pool).await?;
+    let existing_ids = existing_environment_ids(db).await?;
     let candidates = read_legacy_environment_directory(paths, &existing_ids).await?;
 
-    let mut transaction = pool.begin().await?;
+    let mut transaction = db.begin_write().await?;
     let mut imported_ids = Vec::new();
     let mut skipped_rows = candidates.skipped_rows;
     for environment in &candidates.environments {
-        if !insert_environment_ignoring_conflict(&mut transaction, environment).await? {
+        // The file store accepted NUL, and the backup keeps the file, so one
+        // such environment is skipped rather than stopping the server starting.
+        if let Err(err) = reject_nul_text(environment) {
+            warn!(
+                source_path = %source_dir.display(),
+                environment_id = %environment.id,
+                field = err.field,
+                "skipping legacy environment with a NUL character"
+            );
+            skipped_rows += 1;
+            continue;
+        }
+        let row = EnvironmentSqlRow::from_environment(environment)?;
+        let result = bind_environment(
+            transaction.query(INSERT_ENVIRONMENT_IGNORE_CONFLICT_SQL),
+            row,
+        )
+        .execute()
+        .await?;
+        if result.rows_affected() == 0 {
             skipped_rows += 1;
             continue;
         }
@@ -678,7 +690,7 @@ pub async fn import_legacy_directory_once(
         imported_rows = report.imported_rows,
         skipped_rows = report.skipped_rows,
         environment_ids = ?report.environment_ids,
-        "imported legacy environments directory into sqlite"
+        "imported legacy environments directory into the database"
     );
 
     Ok(Some(report))
@@ -751,13 +763,11 @@ async fn read_legacy_environment_directory(
 }
 
 async fn existing_environment_ids(
-    pool: &DbPool,
+    db: &Database,
 ) -> Result<HashSet<EnvironmentId>, EnvironmentStoreError> {
-    let rows = sqlx::query_scalar::<_, String>("SELECT id FROM environments")
-        .fetch_all(pool)
-        .await?;
-    rows.into_iter()
-        .map(|id| EnvironmentId::new(id).map_err(EnvironmentStoreError::from))
+    let rows = db.query("SELECT id FROM environments").fetch_all().await?;
+    rows.iter()
+        .map(|row| Ok(EnvironmentId::new(row.try_get::<String>("id")?)?))
         .collect()
 }
 
