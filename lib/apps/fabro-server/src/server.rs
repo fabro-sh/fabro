@@ -2544,14 +2544,14 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
 
     let db_pool = database.clone_pool();
     let store_pool = db_pool.clone();
-    let automation_migration_pool = db_pool.clone();
+    let automation_migration_db = database.sqly().clone();
     load_store_blocking("automation environment migration", move || async move {
-        fabro_automation::backfill_environment_selectors(&automation_migration_pool)
+        fabro_automation::backfill_environment_selectors(&automation_migration_db)
             .await
             .map_err(anyhow::Error::new)
     })
     .context("backfill automation environment selectors")?;
-    let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
+    let automation_store = Arc::new(AutomationStore::new(database.sqly().clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server

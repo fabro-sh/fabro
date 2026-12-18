@@ -1,6 +1,6 @@
 #![expect(
     clippy::unwrap_used,
-    reason = "SQLite automation-store integration tests use panic-on-failure fixture setup"
+    reason = "automation-store integration tests use panic-on-failure fixture setup"
 )]
 
 use std::path::Path;
@@ -10,19 +10,17 @@ use fabro_automation::{
     AutomationRevision, AutomationStore, AutomationStoreError, AutomationTrigger,
     AutomationTriggerId, ScheduleTrigger,
 };
-use fabro_db::Database;
+use fabro_db::test_support::TestDatabase;
 use fabro_types::{GitRunTarget, RunTarget};
-use sqlx::Row as _;
+use sqly::{Database, Sql};
 use tokio::fs;
 
-async fn test_database() -> (tempfile::TempDir, Database) {
-    let dir = tempfile::tempdir().unwrap();
-    let database = Database::connect(dir.path().join("fabro.sqlite3"))
-        .await
-        .unwrap();
-    database.migrate().await.unwrap();
-    insert_environment(database.pool(), "default", "docker").await;
-    (dir, database)
+/// A fresh database with a `default` environment, and a directory for legacy
+/// files.
+async fn test_database() -> (tempfile::TempDir, TestDatabase) {
+    let database = TestDatabase::new().await;
+    insert_environment(&database, "default", "docker").await;
+    (tempfile::tempdir().unwrap(), database)
 }
 
 fn target() -> RunTarget {
@@ -104,7 +102,7 @@ fn trigger_ids(automation: &fabro_automation::Automation) -> Vec<&str> {
 #[tokio::test]
 async fn crud_normalizes_api_and_schedule_order() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
 
     let created = store.create(draft("nightly", true)).await.unwrap();
     assert_eq!(created.environment_id.as_deref(), Some("default"));
@@ -136,7 +134,7 @@ async fn crud_normalizes_api_and_schedule_order() {
 #[tokio::test]
 async fn create_requires_an_environment_and_environment_changes_revision() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let mut missing = draft("missing", true);
     missing.environment_id = None;
 
@@ -144,7 +142,7 @@ async fn create_requires_an_environment_and_environment_changes_revision() {
     assert!(matches!(error, AutomationStoreError::Validation { .. }));
 
     let created = store.create(draft("nightly", true)).await.unwrap();
-    insert_environment(database.pool(), "daytona-smoke", "daytona").await;
+    insert_environment(&database, "daytona-smoke", "daytona").await;
     let mut update = replacement("Nightly", "0 1 * * *");
     update.environment_id = Some("daytona-smoke".to_string());
     let replaced = store
@@ -176,13 +174,13 @@ async fn create_requires_an_environment_and_environment_changes_revision() {
 #[tokio::test]
 async fn legacy_environment_backfill_prefers_default_then_a_single_compatible_environment() {
     let (_dir, database) = test_database().await;
-    insert_incomplete_automation(database.pool(), "with-default").await;
-    insert_environment(database.pool(), "daytona-smoke", "daytona").await;
+    insert_incomplete_automation(&database, "with-default").await;
+    insert_environment(&database, "daytona-smoke", "daytona").await;
 
-    let report = fabro_automation::backfill_environment_selectors(database.pool())
+    let report = fabro_automation::backfill_environment_selectors(&database)
         .await
         .unwrap();
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let migrated = store
         .get(&AutomationId::new("with-default").unwrap())
         .await
@@ -194,16 +192,18 @@ async fn legacy_environment_backfill_prefers_default_then_a_single_compatible_en
     assert_eq!(migrated.environment_id.as_deref(), Some("default"));
     assert_ne!(migrated.revision.as_str(), &"a".repeat(64));
 
-    sqlx::query("DELETE FROM automations WHERE id = 'with-default'")
-        .execute(database.pool())
+    database
+        .query("DELETE FROM automations WHERE id = 'with-default'")
+        .execute()
         .await
         .unwrap();
-    sqlx::query("DELETE FROM environments WHERE id = 'default'")
-        .execute(database.pool())
+    database
+        .query("DELETE FROM environments WHERE id = 'default'")
+        .execute()
         .await
         .unwrap();
-    insert_incomplete_automation(database.pool(), "single").await;
-    let report = fabro_automation::backfill_environment_selectors(database.pool())
+    insert_incomplete_automation(&database, "single").await;
+    let report = fabro_automation::backfill_environment_selectors(&database)
         .await
         .unwrap();
     let migrated = store
@@ -219,25 +219,26 @@ async fn legacy_environment_backfill_prefers_default_then_a_single_compatible_en
 #[tokio::test]
 async fn legacy_environment_backfill_leaves_ambiguous_or_empty_catalogs_incomplete() {
     let (_dir, database) = test_database().await;
-    sqlx::query("DELETE FROM environments WHERE id = 'default'")
-        .execute(database.pool())
+    database
+        .query("DELETE FROM environments WHERE id = 'default'")
+        .execute()
         .await
         .unwrap();
-    insert_incomplete_automation(database.pool(), "empty").await;
+    insert_incomplete_automation(&database, "empty").await;
 
-    let empty = fabro_automation::backfill_environment_selectors(database.pool())
+    let empty = fabro_automation::backfill_environment_selectors(&database)
         .await
         .unwrap();
     assert_eq!(empty.updated_rows, 0);
     assert_eq!(empty.environment_id, None);
 
-    insert_environment(database.pool(), "docker-one", "docker").await;
-    insert_environment(database.pool(), "daytona-two", "daytona").await;
-    insert_incomplete_automation(database.pool(), "ambiguous").await;
-    let ambiguous = fabro_automation::backfill_environment_selectors(database.pool())
+    insert_environment(&database, "docker-one", "docker").await;
+    insert_environment(&database, "daytona-two", "daytona").await;
+    insert_incomplete_automation(&database, "ambiguous").await;
+    let ambiguous = fabro_automation::backfill_environment_selectors(&database)
         .await
         .unwrap();
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
 
     assert_eq!(ambiguous.updated_rows, 0);
     assert_eq!(ambiguous.environment_id, None);
@@ -252,35 +253,38 @@ async fn legacy_environment_backfill_leaves_ambiguous_or_empty_catalogs_incomple
     );
 }
 
-async fn insert_incomplete_automation(pool: &fabro_db::DbPool, id: &str) {
-    sqlx::query(
+async fn insert_incomplete_automation(db: &Database, id: &str) {
+    db.query(
         r"
         INSERT INTO automations (
             id, revision, name, api_enabled, target_repository, target_branch,
             target_tag, target_sha, target_workflow, environment_id
-        ) VALUES (?, ?, 'Legacy', 1, 'fabro-sh/fabro', 'main', NULL, NULL, 'release', NULL)
+        ) VALUES ($1, $2, 'Legacy', $3, 'fabro-sh/fabro', 'main', NULL, NULL, 'release', NULL)
         ",
     )
     .bind(id)
     .bind("a".repeat(64))
-    .execute(pool)
+    .bind(true)
+    .execute()
     .await
     .unwrap();
 }
 
-async fn insert_environment(pool: &fabro_db::DbPool, id: &str, provider: &str) {
-    sqlx::query(
+async fn insert_environment(db: &Database, id: &str, provider: &str) {
+    db.query(
         r"
         INSERT INTO environments (
             id, revision, provider, network_mode,
             lifecycle_preserve, lifecycle_stop_on_terminal
-        ) VALUES (?, ?, ?, 'allow_all', 0, 1)
+        ) VALUES ($1, $2, $3, 'allow_all', $4, $5)
         ",
     )
     .bind(id)
     .bind("b".repeat(64))
     .bind(provider)
-    .execute(pool)
+    .bind(false)
+    .bind(true)
+    .execute()
     .await
     .unwrap();
 }
@@ -288,7 +292,7 @@ async fn insert_environment(pool: &fabro_db::DbPool, id: &str, provider: &str) {
 #[tokio::test]
 async fn crud_round_trips_workflow_source_selectors_and_clears_to_omission() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
 
     for (index, source) in [
         workflow_source("main", None, None),
@@ -322,29 +326,38 @@ async fn crud_round_trips_workflow_source_selectors_and_clears_to_omission() {
             .await
             .unwrap();
         assert_eq!(replaced.workflow_source, None);
-        let columns = sqlx::query(
-            "SELECT workflow_source_repository, workflow_source_branch, workflow_source_tag, \
-             workflow_source_sha \
-             FROM automations WHERE id = ?",
-        )
-        .bind(created.id.as_str())
-        .fetch_one(database.pool())
-        .await
-        .unwrap();
+        let columns = database
+            .query(
+                "SELECT workflow_source_repository, workflow_source_branch, workflow_source_tag, \
+                 workflow_source_sha \
+                 FROM automations WHERE id = $1",
+            )
+            .bind(created.id.as_str())
+            .fetch_one()
+            .await
+            .unwrap();
         assert_eq!(
-            columns.get::<Option<String>, _>("workflow_source_repository"),
+            columns
+                .try_get::<Option<String>>("workflow_source_repository")
+                .unwrap(),
             None
         );
         assert_eq!(
-            columns.get::<Option<String>, _>("workflow_source_branch"),
+            columns
+                .try_get::<Option<String>>("workflow_source_branch")
+                .unwrap(),
             None
         );
         assert_eq!(
-            columns.get::<Option<String>, _>("workflow_source_tag"),
+            columns
+                .try_get::<Option<String>>("workflow_source_tag")
+                .unwrap(),
             None
         );
         assert_eq!(
-            columns.get::<Option<String>, _>("workflow_source_sha"),
+            columns
+                .try_get::<Option<String>>("workflow_source_sha")
+                .unwrap(),
             None
         );
     }
@@ -355,32 +368,32 @@ async fn crud_round_trips_workflow_source_selectors_and_clears_to_omission() {
 #[tokio::test]
 async fn corrupt_workflow_source_rows_are_rejected_as_stored_shape_errors() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let partial = store.create(draft("partial", true)).await.unwrap();
     let orphan = store.create(draft("orphan", true)).await.unwrap();
 
-    let mut connection = database.pool().acquire().await.unwrap();
-    sqlx::query("DROP TRIGGER automation_workflow_source_all_or_none_update")
-        .execute(&mut *connection)
+    database
+        .query(Sql::dialects(
+            "DROP TRIGGER automation_workflow_source_all_or_none_update",
+            "ALTER TABLE automations DROP CONSTRAINT automation_workflow_source_all_or_none",
+        ))
+        .execute()
         .await
         .unwrap();
-    sqlx::query("PRAGMA ignore_check_constraints = ON")
-        .execute(&mut *connection)
+    database
+        .query(
+            "UPDATE automations SET workflow_source_repository = 'fabro-sh/workflows' WHERE id = $1",
+        )
+        .bind(partial.id.as_str())
+        .execute()
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE automations SET workflow_source_repository = 'fabro-sh/workflows' WHERE id = ?",
-    )
-    .bind(partial.id.as_str())
-    .execute(&mut *connection)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE automations SET workflow_source_tag = 'v1' WHERE id = ?")
+    database
+        .query("UPDATE automations SET workflow_source_tag = 'v1' WHERE id = $1")
         .bind(orphan.id.as_str())
-        .execute(&mut *connection)
+        .execute()
         .await
         .unwrap();
-    drop(connection);
 
     assert!(matches!(
         store.get(&partial.id).await.unwrap_err(),
@@ -395,7 +408,7 @@ async fn corrupt_workflow_source_rows_are_rejected_as_stored_shape_errors() {
 #[tokio::test]
 async fn disabled_api_trigger_normalizes_to_absent() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
 
     let created = store.create(draft("nightly", false)).await.unwrap();
 
@@ -407,7 +420,7 @@ async fn disabled_api_trigger_normalizes_to_absent() {
 #[tokio::test]
 async fn equivalent_trigger_orders_have_the_same_revision() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let first = store.create(draft("first", true)).await.unwrap();
     let mut reordered = draft("second", true);
     reordered.triggers.reverse();
@@ -420,7 +433,7 @@ async fn equivalent_trigger_orders_have_the_same_revision() {
 #[tokio::test]
 async fn create_conflict_and_conditional_delete_errors_are_typed() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let created = store.create(draft("nightly", true)).await.unwrap();
 
     let duplicate = store.create(draft("nightly", true)).await.unwrap_err();
@@ -447,13 +460,13 @@ async fn create_conflict_and_conditional_delete_errors_are_typed() {
 async fn independent_pools_observe_writes_and_revision_conflicts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fabro.sqlite3");
-    let first_database = Database::connect(&path).await.unwrap();
+    let first_database = fabro_db::Database::connect(&path).await.unwrap();
     first_database.migrate().await.unwrap();
-    insert_environment(first_database.pool(), "default", "docker").await;
-    let second_database = Database::connect(&path).await.unwrap();
+    insert_environment(first_database.sqly(), "default", "docker").await;
+    let second_database = fabro_db::Database::connect(&path).await.unwrap();
     second_database.migrate().await.unwrap();
-    let first = AutomationStore::new(first_database.clone_pool());
-    let second = AutomationStore::new(second_database.clone_pool());
+    let first = AutomationStore::new(first_database.sqly().clone());
+    let second = AutomationStore::new(second_database.sqly().clone());
 
     let created = first.create(draft("nightly", true)).await.unwrap();
     assert_eq!(second.get(&created.id).await.unwrap().unwrap(), created);
@@ -480,24 +493,118 @@ async fn independent_pools_observe_writes_and_revision_conflicts() {
     } if actual == replaced.revision));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_replaces_of_one_revision_let_exactly_one_win() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new((*database).clone());
+    for round in 0..10 {
+        let id = format!("race-{round}");
+        let created = store.create(draft(&id, true)).await.unwrap();
+        let writers = (0..8)
+            .map(|writer| {
+                let store = store.clone();
+                let created = created.clone();
+                tokio::spawn(async move {
+                    store
+                        .replace(
+                            &created.id,
+                            &created.revision,
+                            replacement(&format!("Writer {writer}"), &format!("{writer} 4 * * *")),
+                        )
+                        .await
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut winners = Vec::new();
+        for writer in writers {
+            match writer.await.unwrap() {
+                Ok(automation) => winners.push(automation),
+                Err(AutomationStoreError::StaleRevision { .. }) => {}
+                Err(err) => panic!("a losing replace should be stale, got {err:?}"),
+            }
+        }
+
+        assert_eq!(winners.len(), 1, "round {round}");
+        assert_eq!(
+            store.get(&created.id).await.unwrap(),
+            Some(winners.remove(0))
+        );
+    }
+}
+
+#[tokio::test]
+async fn nul_characters_are_rejected_before_writing() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new((*database).clone());
+    let mut nul_name = draft("nul", true);
+    nul_name.name = "Night\0ly".to_string();
+    let err = store.create(nul_name).await.unwrap_err();
+    assert_eq!(err.to_string(), "name contains a NUL character");
+
+    let created = store.create(draft("nul", true)).await.unwrap();
+    let mut nul_description = replacement("Nightly", "0 4 * * *");
+    nul_description.description = Some("a\0b".to_string());
+    let err = store
+        .replace(&created.id, &created.revision, nul_description)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "description contains a NUL character");
+
+    let err = store
+        .set_last_error(&created.id, Some("failed\0"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "last_error contains a NUL character");
+    assert_eq!(store.list().await.unwrap(), vec![created]);
+}
+
+#[tokio::test]
+async fn legacy_import_skips_automations_with_nul_characters_and_imports_the_rest() {
+    let (dir, database) = test_database().await;
+    let source_dir = dir.path().join("automations");
+    fs::create_dir_all(&source_dir).await.unwrap();
+    write_legacy_automation(&source_dir, "clean", "Clean").await;
+    write_legacy_automation(&source_dir, "nul", "Nul\\u0000").await;
+
+    let report = fabro_automation::import_legacy_directory_once(&database, &source_dir)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(report.names, vec!["clean"]);
+    assert_eq!(report.skipped_rows, 1);
+    assert!(report.backup_path.join("nul.toml").exists());
+    let ids = AutomationStore::new((*database).clone())
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|automation| automation.id.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec!["clean"]);
+}
+
 #[tokio::test]
 async fn failed_schedule_insert_rolls_back_parent_replace() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let created = store.create(draft("nightly", true)).await.unwrap();
-    sqlx::query(
-        r"
-        CREATE TRIGGER reject_blocked_schedule
-        BEFORE INSERT ON automation_triggers
-        WHEN NEW.id = 'blocked'
-        BEGIN
-            SELECT RAISE(ABORT, 'blocked schedule');
-        END
-        ",
-    )
-    .execute(database.pool())
-    .await
-    .unwrap();
+    database
+        .query(Sql::dialects(
+            r"
+            CREATE TRIGGER reject_blocked_schedule
+            BEFORE INSERT ON automation_triggers
+            WHEN NEW.id = 'blocked'
+            BEGIN
+                SELECT RAISE(ABORT, 'blocked schedule');
+            END
+            ",
+            "ALTER TABLE automation_triggers
+             ADD CONSTRAINT reject_blocked_schedule CHECK (id <> 'blocked')",
+        ))
+        .execute()
+        .await
+        .unwrap();
     let replacement = AutomationReplace {
         name:            "Should roll back".to_string(),
         description:     None,
@@ -520,11 +627,12 @@ async fn failed_schedule_insert_rolls_back_parent_replace() {
 #[tokio::test]
 async fn invalid_stored_schedule_is_rejected_on_read() {
     let (_dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     let created = store.create(draft("nightly", true)).await.unwrap();
-    sqlx::query("UPDATE automation_triggers SET expression = 'not cron' WHERE automation_id = ?")
+    database
+        .query("UPDATE automation_triggers SET expression = 'not cron' WHERE automation_id = $1")
         .bind(created.id.as_str())
-        .execute(database.pool())
+        .execute()
         .await
         .unwrap();
 
@@ -536,7 +644,7 @@ async fn invalid_stored_schedule_is_rejected_on_read() {
 #[tokio::test]
 async fn legacy_import_is_transactional_and_sql_wins() {
     let (dir, database) = test_database().await;
-    let store = AutomationStore::new(database.clone_pool());
+    let store = AutomationStore::new((*database).clone());
     store.create(draft("existing", true)).await.unwrap();
     let source_dir = dir.path().join("automations");
     fs::create_dir_all(&source_dir).await.unwrap();
@@ -547,7 +655,7 @@ async fn legacy_import_is_transactional_and_sql_wins() {
         .await
         .unwrap();
 
-    let report = fabro_automation::import_legacy_directory_once(database.pool(), &source_dir)
+    let report = fabro_automation::import_legacy_directory_once(&database, &source_dir)
         .await
         .unwrap()
         .unwrap();
@@ -588,7 +696,7 @@ async fn legacy_import_is_transactional_and_sql_wins() {
     fs::create_dir_all(&source_dir).await.unwrap();
     write_legacy_automation(&source_dir, "existing", "Legacy existing").await;
     write_legacy_automation(&source_dir, "imported", "Imported again").await;
-    let retry = fabro_automation::import_legacy_directory_once(database.pool(), &source_dir)
+    let retry = fabro_automation::import_legacy_directory_once(&database, &source_dir)
         .await
         .unwrap()
         .unwrap();
@@ -605,7 +713,7 @@ async fn legacy_import_is_transactional_and_sql_wins() {
         "Imported"
     );
     assert!(
-        fabro_automation::import_legacy_directory_once(database.pool(), &source_dir)
+        fabro_automation::import_legacy_directory_once(&database, &source_dir)
             .await
             .unwrap()
             .is_none()
@@ -622,14 +730,14 @@ async fn invalid_legacy_file_leaves_directory_and_database_unchanged() {
         .await
         .unwrap();
 
-    let err = fabro_automation::import_legacy_directory_once(database.pool(), &source_dir)
+    let err = fabro_automation::import_legacy_directory_once(&database, &source_dir)
         .await
         .unwrap_err();
 
     assert!(matches!(err, AutomationStoreError::Parse { .. }));
     assert!(source_dir.exists());
     assert!(
-        AutomationStore::new(database.clone_pool())
+        AutomationStore::new((*database).clone())
             .list()
             .await
             .unwrap()
@@ -647,7 +755,7 @@ async fn unsupported_legacy_target_leaves_directory_and_database_unchanged() {
         .await
         .unwrap();
 
-    let err = fabro_automation::import_legacy_directory_once(database.pool(), &source_dir)
+    let err = fabro_automation::import_legacy_directory_once(&database, &source_dir)
         .await
         .unwrap_err();
 
@@ -655,7 +763,7 @@ async fn unsupported_legacy_target_leaves_directory_and_database_unchanged() {
     assert!(err.to_string().contains("edit target.ref"));
     assert!(source_dir.exists());
     assert!(
-        AutomationStore::new(database.clone_pool())
+        AutomationStore::new((*database).clone())
             .list()
             .await
             .unwrap()
