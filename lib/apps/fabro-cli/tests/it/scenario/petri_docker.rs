@@ -566,23 +566,6 @@ fn slow_start_proxy(socket: &Path, delay: Duration) -> tokio::task::JoinHandle<(
     })
 }
 
-/// Remove the fence markers sandbox-driver v2.2 left for the run's
-/// sandbox, as an operator clears a stale marker.
-fn remove_fence_markers(run_id: &str) {
-    let output = Command::new("docker")
-        .args([
-            "ps",
-            "-aq",
-            "--filter",
-            &format!("label=sh.sandbox-driver.fence=petri-{run_id}-l0"),
-        ])
-        .output()
-        .expect("docker ps runs");
-    for marker in String::from_utf8_lossy(&output.stdout).split_whitespace() {
-        docker_rm(marker);
-    }
-}
-
 /// Whether `chunk` opens a `POST /containers/{id}/start` request.
 fn is_container_start(chunk: &[u8]) -> bool {
     let head = String::from_utf8_lossy(&chunk[..chunk.len().min(256)]);
@@ -630,41 +613,21 @@ async fn docker_forced_delete_mid_create_deletes_the_container() {
         state["sandbox"]
     );
 
-    let client = fabro_test::test_http_client();
-    let delete = || async {
-        client
-            .delete(format!(
-                "{}/api/v1/runs/{run_id}?force=true",
-                server.api_base_url
-            ))
-            .bearer_auth(TEST_DEV_TOKEN)
-            .send()
-            .await
-            .expect("the delete sends")
-    };
-    let response = delete().await;
-    // Sandbox-driver v2.2 leaves the killed create's fence marker behind,
-    // and the marker refuses the delete. The run then stays with its
-    // container until a retry succeeds; it never disappears without it.
-    if response.status() == fabro_http::StatusCode::CONFLICT {
-        assert_eq!(container_of(&run_id).as_deref(), Some(container.as_str()));
-        run_json(&server, &format!("runs/{run_id}")).await;
-        remove_fence_markers(&run_id);
-        let response = delete().await;
-        fabro_test::expect_reqwest_status(
-            response,
-            fabro_http::StatusCode::NO_CONTENT,
-            "DELETE /api/v1/runs/{id}?force=true retried",
-        )
-        .await;
-    } else {
-        fabro_test::expect_reqwest_status(
-            response,
-            fabro_http::StatusCode::NO_CONTENT,
-            "DELETE /api/v1/runs/{id}?force=true mid-create",
-        )
-        .await;
-    }
+    let response = fabro_test::test_http_client()
+        .delete(format!(
+            "{}/api/v1/runs/{run_id}?force=true",
+            server.api_base_url
+        ))
+        .bearer_auth(TEST_DEV_TOKEN)
+        .send()
+        .await
+        .expect("the delete sends");
+    fabro_test::expect_reqwest_status(
+        response,
+        fabro_http::StatusCode::NO_CONTENT,
+        "DELETE /api/v1/runs/{id}?force=true mid-create",
+    )
+    .await;
     assert_eq!(
         container_of(&run_id),
         None,
