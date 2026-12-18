@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Moves Cargo.lock to the current main of each eligible internal library with
-# `cargo update -p`, keeps sandbox-driver at tag v2.2, and prints a Markdown
+# `cargo update -p`, keeps sandbox-driver at tag v2.3, and prints a Markdown
 # table of the repositories whose locked commit moved. When one moved, it also
 # installs the sandbox-driver plugin executables and pulls the Docker images
 # the suite runs, so `cargo nextest run --locked --workspace --profile ci` can
@@ -9,7 +9,7 @@
 # The nightly "Internal dependencies" Amp thread runs this; anyone can run it.
 #
 # sandbox-driver is excluded from updates to main: its main is becoming
-# new-API-only, so Cargo.toml pins tag v2.2 by revision (sandbox_driver_pin),
+# new-API-only, so Cargo.toml pins tag v2.3 by revision (sandbox_driver_pin),
 # the last commit with the old API that Fabro, Petri, and Pebble use. Lift the
 # pin once all three are ported to the new API and switch together: restore
 # branch = "main" in all three manifests, add sandbox-driver back to
@@ -19,7 +19,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
-sandbox_driver_pin=2c90b0fb197e8a482c5ac979cb1dae7bc55399ae # tag v2.2
+sandbox_driver_pin=2eb27bb8fd9bfbfb5f49bce8be419fe0eb1aa2c7 # tag v2.3
 # One package per internal repository: updating one package from a Git
 # repository moves every package from that repository. daytona-sdk comes
 # through sandbox-driver, but its repository is separate, so it moves on its own.
@@ -43,7 +43,7 @@ cargo update -p sandbox-driver --precise "$sandbox_driver_pin" >&2
 # second copy to the lock instead of moving the pinned one.
 sources="$(grep -o 'git+https://github.com/lithoscomputer/sandbox-driver[^"]*' Cargo.lock | sort -u)"
 if [ "$(wc -l <<<"$sources")" -ne 1 ] || [ "${sources##*#}" != "$sandbox_driver_pin" ]; then
-  echo "error: Cargo.lock must lock sandbox-driver only at tag v2.2 ($sandbox_driver_pin), but locks: $sources" >&2
+  echo "error: Cargo.lock must lock sandbox-driver only at tag v2.3 ($sandbox_driver_pin), but locks: $sources" >&2
   exit 1
 fi
 
