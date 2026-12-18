@@ -1,7 +1,6 @@
-use sandbox_driver::SandboxStatus;
 use serde::{Deserialize, Serialize};
 
-use crate::SandboxProviderKind;
+use crate::{SandboxProviderKind, SandboxStatus};
 
 /// One sandbox of fabro's inventory: the provider fabro connected it
 /// through, and the status the sandbox driver reports for it.

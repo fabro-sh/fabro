@@ -52,18 +52,32 @@ async fn daytona_accepts_an_explicit_disk_matching_the_provider_default() {
 }
 
 #[tokio::test]
-async fn daytona_decimal_memory_meets_the_runner_minimum_without_defaulting_disk() {
-    assert_snapshot_request(
+async fn daytona_decimal_memory_below_the_runner_minimum_is_refused_before_any_snapshot() {
+    // 4 GB is 3,815 MiB. Petri passes the request through unrounded, so it
+    // falls below the runner's 4,096 MiB before Daytona is asked for anything.
+    let server = provider_server().await;
+    let snapshots = server
+        .mock_async(|when, then| {
+            when.path_matches(r"^/snapshots");
+            then.status(500);
+        })
+        .await;
+    let error = try_run_daytona(
+        &server,
         EnvironmentResourcesSettings {
             cpu:    Some(2),
             memory: Some("4GB".parse().unwrap()),
             disk:   None,
         },
-        2,
-        4,
-        None,
+        EnvironmentNetworkSettings::default(),
     )
-    .await;
+    .await
+    .expect_err("the run is refused at configure");
+    assert!(
+        error.to_string().contains("at least 2 CPUs and 4096 MiB"),
+        "{error}"
+    );
+    assert_eq!(snapshots.calls_async().await, 0);
 }
 
 async fn assert_snapshot_request(
@@ -128,6 +142,17 @@ async fn provider_server() -> MockServer {
                 }));
         })
         .await;
+    // sandbox-driver's Daytona provider names each runner snapshot after
+    // its source and resources, finds it by listing, and builds it when no
+    // listed snapshot has that name.
+    server
+        .mock_async(|when, then| {
+            when.method(GET).path("/snapshots");
+            then.status(200)
+                .header("content-type", "application/json")
+                .json_body(json!({"items": [], "total": 0, "page": 1, "totalPages": 0}));
+        })
+        .await;
     server
         .mock_async(|when, then| {
             when.method(GET).path("/sandbox");
@@ -144,9 +169,18 @@ async fn run_daytona(
     resources: EnvironmentResourcesSettings,
     network: EnvironmentNetworkSettings,
 ) -> engine::RunOutcome {
-    let credentials = DaytonaCredentials::new("test-key".to_string())
-        .with_api_url(Some(server.base_url()))
-        .with_http_client(Some(fabro_test::test_http_client()));
+    try_run_daytona(server, resources, network)
+        .await
+        .expect("the run records its failure")
+}
+
+async fn try_run_daytona(
+    server: &MockServer,
+    resources: EnvironmentResourcesSettings,
+    network: EnvironmentNetworkSettings,
+) -> Result<engine::RunOutcome, engine::RunError> {
+    let credentials =
+        DaytonaCredentials::new("test-key".to_string()).with_api_url(Some(server.base_url()));
     let runtime = RuntimeSpec {
         sandbox: SandboxProviderConfig::from_lookup(Some(credentials), |_| None),
         ..RuntimeSpec::default()
@@ -180,9 +214,7 @@ async fn run_daytona(
     request.resources = resources;
     request.network = network;
 
-    engine::run(request)
-        .await
-        .expect("the run records its failure")
+    engine::run(request).await
 }
 
 #[tokio::test]
@@ -197,14 +229,15 @@ async fn daytona_create_requests_enforce_block_and_preserve_allow_all() {
                 when.method(GET).path_matches(r"^/snapshots/[^/]+$");
                 then.status(200)
                     .header("content-type", "application/json")
-                    .json_body(json!({
-                        "id": "runner", "name": "runner", "general": false,
-                        "state": "active", "sandboxClass": "container",
-                        "cpu": 2, "gpu": 0, "mem": 4, "disk": 3,
-                        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
-                        "size": null, "entrypoint": null, "errorReason": null,
-                        "lastUsedAt": null, "sourceSandboxId": null
-                    }));
+                    .json_body(active_runner_snapshot());
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(POST).path("/snapshots");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .json_body(active_runner_snapshot());
             })
             .await;
         let create = server
@@ -234,4 +267,15 @@ async fn daytona_create_requests_enforce_block_and_preserve_allow_all() {
         assert_eq!(create.calls_async().await, 1, "{mode}: {outcome:?}");
         assert_eq!(outcome.status, RunStatus::Failed);
     }
+}
+
+fn active_runner_snapshot() -> serde_json::Value {
+    json!({
+        "id": "runner", "name": "runner", "general": false,
+        "state": "active", "sandboxClass": "container",
+        "cpu": 2, "gpu": 0, "mem": 4, "disk": 3,
+        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+        "size": null, "entrypoint": null, "errorReason": null,
+        "lastUsedAt": null, "sourceSandboxId": null
+    })
 }
