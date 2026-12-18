@@ -18,7 +18,7 @@ fabro-db = { path = "../../foundation/fabro-db" }
 fabro-types = { path = "../../foundation/fabro-types" }
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
+sqly.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -26,5 +26,6 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fabro-db = { path = "../../foundation/fabro-db", features = ["test-support"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "test-util"] }
