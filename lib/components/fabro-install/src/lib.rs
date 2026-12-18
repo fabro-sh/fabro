@@ -143,15 +143,9 @@ pub async fn seed_default_environment_in_storage(
     storage_dir: &Path,
     provider: SandboxProviderKind,
 ) -> Result<()> {
-    let database = open_migrated_database(storage_dir).await?;
+    let database = fabro_db::Database::open(&Storage::new(storage_dir)).await?;
     fabro_environment::seed_default_environment(database.pool(), provider).await?;
     Ok(())
-}
-
-async fn open_migrated_database(storage_dir: &Path) -> Result<fabro_db::Database> {
-    let database = fabro_db::Database::connect(Storage::new(storage_dir).sqlite_path()).await?;
-    database.migrate().await?;
-    Ok(database)
 }
 
 pub fn prepare_dev_token_write_for_install(path: &Path) -> Result<PreparedInstallDevToken> {
@@ -577,7 +571,8 @@ async fn persist_vault_secrets_direct(
     }
 
     let storage = Storage::new(storage_dir);
-    SecretStore::open(storage.sqlite_path(), storage.secrets_path())
+    let database = fabro_db::Database::open(&storage).await?;
+    SecretStore::open(&database, storage.secrets_path())
         .await?
         .apply(removals, secrets)
         .await?;
@@ -715,10 +710,13 @@ mod tests {
     use fabro_vault::{SecretType as VaultSecretType, Vault};
 
     async fn load_secret_snapshot(storage: &Storage) -> Vault {
-        SecretStore::open_snapshot(storage.sqlite_path(), storage.secrets_path())
-            .await
-            .unwrap()
-            .into_vault()
+        SecretStore::open_snapshot(
+            &fabro_db::Database::open(storage).await.unwrap(),
+            storage.secrets_path(),
+        )
+        .await
+        .unwrap()
+        .into_vault()
     }
 
     use super::{

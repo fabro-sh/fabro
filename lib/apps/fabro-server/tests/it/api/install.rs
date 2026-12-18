@@ -38,10 +38,15 @@ fn spa_fixture_root() -> PathBuf {
 
 async fn load_secret_snapshot(storage_dir: &std::path::Path) -> Vault {
     let storage = Storage::new(storage_dir);
-    fabro_vault::SecretStore::open_snapshot(storage.sqlite_path(), storage.secrets_path())
-        .await
-        .expect("test secret snapshot should load")
-        .into_vault()
+    fabro_vault::SecretStore::open_snapshot(
+        &fabro_db::Database::open(&storage)
+            .await
+            .expect("test database should open"),
+        storage.secrets_path(),
+    )
+    .await
+    .expect("test secret snapshot should load")
+    .into_vault()
 }
 
 fn assert_sandbox_provider_policy(

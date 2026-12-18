@@ -8,6 +8,7 @@ use fabro_client::ServerTarget;
 #[cfg(unix)]
 use fabro_config::RunScratch;
 use fabro_config::Storage;
+use fabro_db::Database;
 use fabro_interview::{
     AnswerSubmission, ControlInterviewer, WORKER_CONTROL_INVALID_CURSOR_REASON,
     WORKER_CONTROL_PONG_TIMEOUT_REASON, WORKER_CONTROL_WS_LIVENESS_TIMEOUT,
@@ -174,7 +175,8 @@ pub(super) fn build_fabro_run_tool_services(
 /// secret vault as the server.
 pub(super) async fn load_worker_vault(storage_dir: &Path) -> Result<Arc<AsyncRwLock<Vault>>> {
     let storage = Storage::new(storage_dir);
-    let vault = SecretStore::open_snapshot(storage.sqlite_path(), storage.secrets_path())
+    let database = Database::open(&storage).await?;
+    let vault = SecretStore::open_snapshot(&database, storage.secrets_path())
         .await
         .with_context(|| {
             format!(

@@ -11,6 +11,7 @@ use fabro_config::bind::{Bind, BindRequest};
 use fabro_config::daemon::ServerDaemon;
 use fabro_config::user::default_settings_path;
 use fabro_config::{RuntimeDirectory, Storage};
+use fabro_db::Database;
 use fabro_server::jwt_auth::auth_method_name;
 use fabro_server::serve::{DEFAULT_TCP_PORT, ServeArgs, resolve_runtime_server_settings_for_start};
 use fabro_server::{process_env_snapshot, validate_startup, validate_startup_configuration};
@@ -289,7 +290,8 @@ async fn execute_daemon(
     }
     validate_startup_configuration(&resolved_settings)?;
     let storage = Storage::new(storage_dir);
-    let startup_vault = SecretStore::open_snapshot(storage.sqlite_path(), storage.secrets_path())
+    let database = Database::open(&storage).await?;
+    let startup_vault = SecretStore::open_snapshot(&database, storage.secrets_path())
         .await
         .context("loading secrets for startup validation")?;
     validate_startup(
