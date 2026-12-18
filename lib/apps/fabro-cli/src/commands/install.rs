@@ -2163,10 +2163,13 @@ mod tests {
     use super::*;
 
     async fn load_secret_snapshot(storage: &Storage) -> Vault {
-        fabro_vault::SecretStore::open_snapshot(storage.sqlite_path(), storage.secrets_path())
-            .await
-            .unwrap()
-            .into_vault()
+        fabro_vault::SecretStore::open_snapshot(
+            &fabro_db::Database::open(storage).await.unwrap(),
+            storage.secrets_path(),
+        )
+        .await
+        .unwrap()
+        .into_vault()
     }
 
     fn install_args(non_interactive: bool, scripted: InstallNonInteractiveArgs) -> InstallArgs {

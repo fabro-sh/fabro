@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
+use fabro_config::Storage;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqly::migrate::Migration;
 use tokio::fs;
@@ -70,6 +71,15 @@ pub struct Database {
 }
 
 impl Database {
+    /// Opens the database of the Fabro storage root `storage` and brings its
+    /// schema up to date. The server, the CLI and every worker open the
+    /// database through here, so they all reach the same one.
+    pub async fn open(storage: &Storage) -> anyhow::Result<Self> {
+        let database = Self::connect(storage.sqlite_path()).await?;
+        database.migrate().await?;
+        Ok(database)
+    }
+
     pub async fn connect(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
