@@ -282,7 +282,7 @@ impl TestAppStateBuilder {
             database.clone_pool(),
             server::automation_dir_for_active_config(&active_config_path),
         )?;
-        let preloaded_vault = test_secret_snapshot(database.clone_pool())?;
+        let preloaded_vault = test_secret_snapshot(&database)?;
         let automation_materializer_override = self.automation_materializer.map(|materializer| {
             materializer.into_materializer(fabro_workflow_version::WorkflowVersionStore::new(
                 store.blobs(),
@@ -322,13 +322,14 @@ impl TestAppStateBuilder {
     clippy::disallowed_methods,
     reason = "sync test builders may run inside Tokio; a dedicated thread avoids a nested runtime"
 )]
-pub(crate) fn test_secret_snapshot(pool: DbPool) -> anyhow::Result<Vault> {
+pub(crate) fn test_secret_snapshot(database: &fabro_db::Database) -> anyhow::Result<Vault> {
+    let db = database.sqly().clone();
     std::thread::spawn(move || {
         let runtime = TokioRuntimeBuilder::new_current_thread()
             .enable_all()
             .build()?;
         runtime
-            .block_on(fabro_vault::SecretStore::new(pool).snapshot())
+            .block_on(fabro_vault::SecretStore::new(db).snapshot())
             .map(fabro_vault::SecretSnapshot::into_vault)
             .map_err(anyhow::Error::new)
     })
@@ -672,7 +673,7 @@ fn test_database(
         runtime.block_on(async move {
             let database = fabro_db::Database::connect(&path).await?;
             database.migrate().await?;
-            fabro_vault::import_legacy_json_once(database.pool(), vault_path).await?;
+            fabro_vault::import_legacy_json_once(database.sqly(), vault_path).await?;
             if let Some(provider) = default_environment_provider {
                 fabro_environment::seed_default_environment(database.pool(), provider).await?;
             }

@@ -2592,7 +2592,7 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     }
     let session_records = Arc::new(RunSessionRecordStore::new(db_pool.clone()));
     let session_events = Arc::new(RunSessionEventStore::new(db_pool.clone()));
-    let secret_store = Arc::new(SecretStore::new(db_pool));
+    let secret_store = Arc::new(SecretStore::new(database.sqly().clone()));
     let vault = preloaded_vault;
     // Read vault secrets needed for synchronous setup before we wrap the vault in
     // an async lock for the rest of AppState.
