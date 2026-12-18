@@ -25,8 +25,9 @@ use std::sync::Arc;
 use fabro_types::SandboxProviderKind;
 pub use petri_execution::prune::PruneReport;
 use petri_execution::prune::{self as petri_prune};
-use petri_execution::{RunKey, RunStore};
+use petri_execution::{Access, LeaseState, ResourceError, ResourceStore, RunKey, RunStore};
 use petri_runtime::RunOptions;
+use petri_store::StoreError;
 
 use crate::engine;
 use crate::providers::{self, SandboxProviderConfig};
@@ -57,6 +58,26 @@ pub enum PruneError {
     RunHeld { locator: String },
     #[error("the run's sandboxes could not be pruned")]
     Petri(#[source] petri_prune::PruneError),
+    #[error("the run's sandbox leases could not be read")]
+    Ledger(#[source] ResourceError),
+}
+
+/// Whether the run's lease ledger holds a lease that is not yet deleted:
+/// one that is allocating (its create may have reached the provider before
+/// the resource id was recorded), live, or stopped. A run Petri never
+/// opened holds none.
+pub async fn holds_sandboxes(store: &dyn RunStore, run_id: &str) -> Result<bool, PruneError> {
+    let logs = match store.open(&RunKey::new(run_id), Access::Read).await {
+        Ok(logs) => logs,
+        Err(StoreError::NotFound { .. }) => return Ok(false),
+        Err(error) => return Err(PruneError::Ledger(error.into())),
+    };
+    let ledger = ResourceStore::load(&logs)
+        .await
+        .map_err(PruneError::Ledger)?;
+    Ok(ledger
+        .records()
+        .any(|record| record.state != LeaseState::Deleted))
 }
 
 /// Delete every sandbox the run still holds, through Petri's lease ledger.

@@ -78,7 +78,7 @@ use fabro_slack::{blocks as slack_blocks, connection as slack_connection};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{
     InterviewAnsweredRecord, NotificationSentRecord, PlatformRecord, PlatformRecordKind,
-    RunLifecycleKind, RunLifecycleRecord,
+    RunLifecycleKind, RunLifecycleRecord, RunNoticeRecord,
 };
 use fabro_store::{
     ArtifactKey, ArtifactStore, AuthCodeStore, AuthSessionStore, Database, KeyedMutex,
@@ -96,8 +96,9 @@ use fabro_types::usage_rollup::{ProjectionUsageRollup, usage_rollup_from_project
 use fabro_types::{
     AskFabro, AskFabroUnavailableReason, BlobHash, FailureReason, InterviewQuestionRecord,
     ModelRef, ModelTestMode, PendingReason, PetriAdmission, Principal, PullRequestLink,
-    QuestionType, RunControlAction, RunId, RunRunnableSource, RunStatus, RunStatusKind,
-    RunStreamItem, RunStreamItemKind, SandboxProviderKind, ServerSettings, SuccessReason,
+    QuestionType, RunControlAction, RunId, RunNoticeCode, RunNoticeLevel, RunRunnableSource,
+    RunStatus, RunStatusKind, RunStreamItem, RunStreamItemKind, SandboxProviderKind,
+    ServerSettings, SuccessReason,
 };
 use fabro_util::error::{SharedError, collect_chain, render_compact_with_causes};
 use fabro_util::version::FABRO_VERSION;
@@ -2829,7 +2830,7 @@ async fn delete_run_internal(
             )
         })?;
     state.petri_runs.worker_exited(id);
-    let delete_outcome = delete_run_sandbox_resource(state, id, force).await?;
+    let delete_outcome = delete_run_sandbox_resource(state, id).await?;
 
     if let Some(mut managed_run) = managed_run {
         if let Some(run_dir) = managed_run.run_dir.take() {
@@ -2876,19 +2877,12 @@ async fn delete_run_internal(
 async fn delete_run_sandbox_resource(
     state: &AppState,
     id: RunId,
-    force: bool,
 ) -> Result<SandboxDeleteOutcome, ApiError> {
+    // Without the projection Fabro cannot tell which provider the run's
+    // leases are on, so the run stays, forced or not, for a later retry.
     let projection = match run_records::projection(state, id).await {
         Ok(Some(projection)) => projection,
         Ok(None) => return Ok(SandboxDeleteOutcome::Absent),
-        Err(err) if force => {
-            tracing::warn!(
-                run_id = %id,
-                error = %format!("{err:#}"),
-                "Skipping sandbox provider delete because run projection cannot be loaded"
-            );
-            return Ok(SandboxDeleteOutcome::Cleaned);
-        }
         Err(err) => {
             return Err(ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2916,24 +2910,51 @@ async fn delete_run_sandbox_resource(
         .environment
         .lifecycle
         .preserve;
-    let Some(record) = projection
+    let instance = projection
         .sandbox
         .as_ref()
-        .and_then(fabro_types::RunSandbox::instance)
-        .cloned()
-    else {
-        return Ok(SandboxDeleteOutcome::Cleaned);
-    };
+        .and_then(fabro_types::RunSandbox::instance);
     if preserve {
-        return Ok(SandboxDeleteOutcome::Preserved(DeleteRunResponse {
-            deleted:           true,
-            sandbox_preserved: true,
-            sandbox:           DeleteRunSandbox {
-                provider: record.provider,
-                id:       record.runtime.id,
-            },
-        }));
+        // A preserved sandbox is the operator's: it is never pruned, even
+        // one whose allocation was interrupted before its instance was
+        // recorded.
+        return Ok(match instance {
+            Some(record) => SandboxDeleteOutcome::Preserved(DeleteRunResponse {
+                deleted:           true,
+                sandbox_preserved: true,
+                sandbox:           DeleteRunSandbox {
+                    provider: record.provider.clone(),
+                    id:       record.runtime.id.clone(),
+                },
+            }),
+            None => SandboxDeleteOutcome::Cleaned,
+        });
     }
+
+    // The lease ledger, not the projection, says what the run may hold on a
+    // provider: a worker stopped mid-create leaves an allocating lease and
+    // no instance, and Petri finds that sandbox by its workspace label.
+    let store = state.petri_runs.shared_store();
+    match prune::holds_sandboxes(store.as_ref(), &id.to_string()).await {
+        Ok(false) => return Ok(SandboxDeleteOutcome::Cleaned),
+        Ok(true) => {}
+        Err(error) => {
+            return Err(sandbox_cleanup_failed(state, id, &collect_chain(&error).join(": ")).await);
+        }
+    }
+    let Some(provider) = instance.map(|record| record.provider.clone()).or_else(|| {
+        projection
+            .sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.plan().provider.clone())
+    }) else {
+        return Err(sandbox_cleanup_failed(
+            state,
+            id,
+            "the run holds sandbox leases but records no sandbox provider",
+        )
+        .await);
+    };
 
     // Deleted through Petri's lease ledger, as `petri sandbox prune` does:
     // Petri owns the lease record, checks the provider's fingerprint, and
@@ -2944,48 +2965,38 @@ async fn delete_run_sandbox_resource(
         .run_scratch(&id)
         .root()
         .join("petri");
-    let sandbox = match state.load_sandbox_provider_config(&record.provider).await {
+    let sandbox = match state.load_sandbox_provider_config(&provider).await {
         Ok(sandbox) => sandbox,
-        // An explicitly forced delete goes on without the sandboxes, as it
-        // does for any other prune failure below.
-        Err(err) if force => {
-            tracing::warn!(
-                run_id = %id,
-                provider = %record.provider,
-                error = ?err,
-                "Skipping the sandbox prune after loading sandbox credentials failed during run deletion"
-            );
-            return Ok(SandboxDeleteOutcome::Cleaned);
-        }
         Err(err) => {
-            error!(error = ?err, "Loading sandbox credentials failed");
-            return Err(ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "secret store operation failed",
-            ));
+            error!(run_id = %id, provider = %provider, error = ?err, "Loading sandbox credentials failed");
+            return Err(sandbox_cleanup_failed(
+                state,
+                id,
+                &format!("loading the `{provider}` sandbox credentials failed"),
+            )
+            .await);
         }
     };
     let report = prune::prune(PruneRequest {
         sandbox,
         run_id: id.to_string(),
         run_dir,
-        store: state.petri_runs.shared_store(),
-        provider: record.provider.clone(),
+        store,
+        provider: provider.clone(),
     })
     .await;
+    // A run whose sandboxes are not all deleted stays, forced or not: its
+    // leases keep their pending intent, and the next delete tries again.
     match report {
         Ok(report) if report.is_clean() => {
             tracing::debug!(
                 run_id = %id,
-                provider = %record.provider,
+                provider = %provider,
                 deleted = report.deleted.len(),
                 "Run sandboxes pruned through Petri"
             );
             Ok(SandboxDeleteOutcome::Cleaned)
         }
-        // A lease Petri could not prune keeps its pending intent, so a
-        // later prune tries again; an explicitly forced delete goes on
-        // without it.
         Ok(report) => {
             let problems = report
                 .problems
@@ -2993,57 +3004,37 @@ async fn delete_run_sandbox_resource(
                 .map(|(lease, problem)| format!("lease {lease}: {problem}"))
                 .collect::<Vec<_>>()
                 .join("; ");
-            if force {
-                tracing::warn!(
-                    run_id = %id,
-                    provider = %record.provider,
-                    problems = %problems,
-                    "Skipping the sandboxes Petri could not prune during run deletion"
-                );
-                Ok(SandboxDeleteOutcome::Cleaned)
-            } else {
-                Err(sandbox_cleanup_conflict(&format!(
-                    "Failed to delete the run's sandboxes: {problems}"
-                )))
-            }
+            Err(sandbox_cleanup_failed(state, id, &problems).await)
         }
-        // A live process still holds the run: only a forced delete leaves
-        // its sandboxes behind.
+        // A live process still holds the run: its worker was stopped
+        // before the prune, so this is another process, and nothing is
+        // deleted under it.
         Err(error @ PruneError::RunHeld { .. }) => {
-            if force {
-                tracing::warn!(
-                    run_id = %id,
-                    error = %error,
-                    "Skipping the sandbox prune of a held run during forced deletion"
-                );
-                Ok(SandboxDeleteOutcome::Cleaned)
-            } else {
-                Err(ApiError::new(StatusCode::CONFLICT, error.to_string()))
-            }
+            Err(ApiError::new(StatusCode::CONFLICT, error.to_string()))
         }
         Err(error) => {
-            let message = collect_chain(&error).join(": ");
-            if force {
-                tracing::warn!(
-                    run_id = %id,
-                    error = %message,
-                    "Skipping the failed sandbox prune during run deletion"
-                );
-                Ok(SandboxDeleteOutcome::Cleaned)
-            } else {
-                Err(sandbox_cleanup_conflict(&message))
-            }
+            Err(sandbox_cleanup_failed(state, id, &collect_chain(&error).join(": ")).await)
         }
     }
 }
 
-/// A refused cleanup keeps the run for a retry; say how to delete it anyway.
-fn sandbox_cleanup_conflict(message: &str) -> ApiError {
+/// A cleanup that left sandboxes behind keeps the run, records a
+/// `sandbox_cleanup_failed` notice on it, and refuses the delete so the
+/// caller can retry once the provider is reachable.
+async fn sandbox_cleanup_failed(state: &AppState, id: RunId, problem: &str) -> ApiError {
+    let message = format!("Failed to delete the run's sandboxes: {problem}");
+    tracing::warn!(run_id = %id, problem, "Run sandbox cleanup failed; keeping the run for a retry");
+    let notice = PlatformRecord::RunNotice(RunNoticeRecord {
+        level:   RunNoticeLevel::Error,
+        code:    RunNoticeCode::SandboxCleanupFailed.to_string(),
+        message: message.clone(),
+    });
+    if let Err(err) = run_records::append(state, id, notice).await {
+        error!(run_id = %id, error = %format!("{err:#}"), "Recording the sandbox cleanup failure failed");
+    }
     ApiError::new(
         StatusCode::CONFLICT,
-        format!(
-            "{message} (use force=true or --force to delete the run and leave its sandboxes behind)"
-        ),
+        format!("{message} (the run is kept; delete it again to retry the cleanup)"),
     )
 }
 
