@@ -12,10 +12,10 @@ doctest = false
 workspace = true
 
 [features]
-test-support = ["dep:fabro-db"]
+test-support = []
 
 [dependencies]
-fabro-db = { path = "../../foundation/fabro-db", optional = true }
+fabro-db = { path = "../../foundation/fabro-db" }
 fabro-types = { path = "../../foundation/fabro-types" }
 lithos-llm = { workspace = true, features = ["runtime"] }
 pebble-coding-agent.workspace = true
@@ -28,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+sqly.workspace = true
 strum.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 bytes.workspace = true
@@ -41,4 +42,4 @@ tokio = { workspace = true, features = ["test-util", "macros"] }
 tempfile = "3"
 ulid.workspace = true
 insta = { workspace = true }
-fabro-db = { path = "../../foundation/fabro-db" }
+fabro-db = { path = "../../foundation/fabro-db", features = ["test-support"] }

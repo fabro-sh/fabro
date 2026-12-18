@@ -10,6 +10,10 @@ pub enum Error {
     Serde(#[from] serde_json::Error),
     #[error("SQLite error: {0}")]
     Sqlite(#[from] sqlx::Error),
+    #[error("database error: {0}")]
+    Db(#[from] sqly::Error),
+    #[error(transparent)]
+    Nul(#[from] fabro_db::NulCharacter),
     #[error("stored {record} has an invalid identity")]
     InvalidStoredIdentity {
         record: &'static str,

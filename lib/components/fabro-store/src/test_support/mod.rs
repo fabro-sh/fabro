@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-#[cfg(test)]
-use crate::{AuthCodeStore, AuthSessionStore};
 use crate::{BlobStore, Database, RunSummaryStore};
 
 /// Returns an isolated SQLite blob authority backed by its own in-memory
@@ -199,20 +197,6 @@ async fn sqlite_test_pool(directory: &Path) -> sqlx::SqlitePool {
         .unwrap();
     database.migrate().await.unwrap();
     database.clone_pool()
-}
-
-#[cfg(test)]
-pub(crate) async fn sqlite_auth_session_store() -> (tempfile::TempDir, AuthSessionStore) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = AuthSessionStore::new(sqlite_test_pool(directory.path()).await);
-    (directory, store)
-}
-
-#[cfg(test)]
-pub(crate) async fn sqlite_auth_code_store() -> (tempfile::TempDir, AuthCodeStore) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = AuthCodeStore::new(sqlite_test_pool(directory.path()).await);
-    (directory, store)
 }
 
 #[cfg(test)]

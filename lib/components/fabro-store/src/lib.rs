@@ -6,6 +6,7 @@ mod database;
 mod error;
 mod keyed_mutex;
 pub mod platform_records;
+mod row;
 mod run_session_event_store;
 mod run_session_record_store;
 mod run_sessions;
