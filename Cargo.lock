@@ -1822,7 +1822,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1936,7 +1936,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3785,7 +3785,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -4595,7 +4595,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5089,7 +5089,7 @@ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 [[package]]
 name = "pebble-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble?branch=sandbox-driver-new-api#76f2118f07b378baf717d686428bbaf71410ade6"
+source = "git+https://github.com/lithoscomputer/pebble?branch=sandbox-driver-new-api#5677a0b12cb0ed0d0ebe32e932dafce02044ce47"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5106,7 +5106,7 @@ dependencies = [
 [[package]]
 name = "pebble-cli-core"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble?branch=sandbox-driver-new-api#76f2118f07b378baf717d686428bbaf71410ade6"
+source = "git+https://github.com/lithoscomputer/pebble?branch=sandbox-driver-new-api#5677a0b12cb0ed0d0ebe32e932dafce02044ce47"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5135,7 +5135,7 @@ dependencies = [
 [[package]]
 name = "pebble-coding-agent"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/pebble?branch=sandbox-driver-new-api#76f2118f07b378baf717d686428bbaf71410ade6"
+source = "git+https://github.com/lithoscomputer/pebble?branch=sandbox-driver-new-api#5677a0b12cb0ed0d0ebe32e932dafce02044ce47"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -5176,7 +5176,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "petri-attractor-steps"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "globset",
@@ -5207,7 +5207,7 @@ dependencies = [
 [[package]]
 name = "petri-driver"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5227,7 +5227,7 @@ dependencies = [
 [[package]]
 name = "petri-engine"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "petri-ir",
  "serde",
@@ -5239,7 +5239,7 @@ dependencies = [
 [[package]]
 name = "petri-execution"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5263,7 +5263,7 @@ dependencies = [
 [[package]]
 name = "petri-executor"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "libc",
@@ -5278,7 +5278,7 @@ dependencies = [
 [[package]]
 name = "petri-executor-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5301,7 +5301,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "marked-yaml",
  "petri-ir",
@@ -5315,7 +5315,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-attractor"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "minijinja",
  "petri-frontend",
@@ -5332,7 +5332,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-fabro"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "petri-frontend",
  "petri-frontend-attractor",
@@ -5347,7 +5347,7 @@ dependencies = [
 [[package]]
 name = "petri-frontend-native"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "petri-frontend",
  "petri-ir",
@@ -5358,7 +5358,7 @@ dependencies = [
 [[package]]
 name = "petri-ir"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "regex",
  "serde",
@@ -5371,7 +5371,7 @@ dependencies = [
 [[package]]
 name = "petri-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5392,7 +5392,7 @@ dependencies = [
 [[package]]
 name = "petri-steps"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "petri-executor",
@@ -5408,7 +5408,7 @@ dependencies = [
 [[package]]
 name = "petri-store"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -5423,7 +5423,7 @@ dependencies = [
 [[package]]
 name = "petri-testkit"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#8fe4881723df73c5965dc632d1e8f1fb18996f26"
+source = "git+https://github.com/lithoscomputer/petri.git?branch=sandbox-contract-cutover#554149471a6def91d1c421a0922c50da2478afde"
 dependencies = [
  "async-trait",
  "petri-driver",
@@ -5762,7 +5762,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6210,7 +6210,7 @@ dependencies = [
  "errno 0.3.14",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6269,7 +6269,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6314,7 +6314,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -6334,7 +6334,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-daytona"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6362,7 +6362,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-daytona-config"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "sandbox-driver-docker-config",
  "serde",
@@ -6372,7 +6372,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-docker"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6393,7 +6393,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-docker-config"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "serde",
  "serde_json",
@@ -6402,7 +6402,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-host"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6420,7 +6420,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "async-trait",
  "base64",
@@ -6438,7 +6438,7 @@ dependencies = [
 [[package]]
 name = "sandbox-driver-testing"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#e8fc6289bcf60d4544f79a1a1f8f3d63d5a0c9c9"
+source = "git+https://github.com/lithoscomputer/sandbox-driver?branch=main#82d598ab7f216c54f7a79fadf77b21136c93be50"
 dependencies = [
  "async-trait",
  "sandbox-driver",
@@ -6923,7 +6923,7 @@ version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
- "errno 0.3.14",
+ "errno 0.2.8",
  "libc",
 ]
 
@@ -7421,7 +7421,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7456,7 +7456,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8503,7 +8503,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
