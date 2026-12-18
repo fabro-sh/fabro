@@ -613,8 +613,7 @@ async fn docker_forced_delete_mid_create_deletes_the_container() {
         state["sandbox"]
     );
 
-    let client = fabro_test::test_http_client();
-    let response = client
+    let response = fabro_test::test_http_client()
         .delete(format!(
             "{}/api/v1/runs/{run_id}?force=true",
             server.api_base_url
