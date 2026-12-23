@@ -2591,8 +2591,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         let projector = Arc::clone(&petri_projector);
         store.set_platform_record_hook(Arc::new(move |run_id| projector.signal(run_id)));
     }
-    let session_records = Arc::new(RunSessionRecordStore::new(db_pool.clone()));
-    let session_events = Arc::new(RunSessionEventStore::new(db_pool.clone()));
+    let session_records = Arc::new(RunSessionRecordStore::new(database.sqly().clone()));
+    let session_events = Arc::new(RunSessionEventStore::new(database.sqly().clone()));
     let secret_store = Arc::new(SecretStore::new(db_pool));
     let vault = preloaded_vault;
     // Read vault secrets needed for synchronous setup before we wrap the vault in
