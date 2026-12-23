@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fabro_db::DbPool;
+use fabro_db::test_support::TestDatabase;
 use fabro_interview::ControlInterviewer;
 use fabro_petri::blobs::{Blobs, RunBlobs};
 use fabro_petri::check::Launch;
@@ -116,15 +117,33 @@ fn described_gate_workflow(markers: &Path) -> String {
     )
 }
 
-/// A fresh in-memory database with every table the projection touches.
-fn pool() -> DbPool {
-    test_support::in_memory_pool_with(&[
-        fabro_db::BLOBS_MIGRATION_SQL,
-        fabro_db::RUNS_MIGRATION_SQL,
-        fabro_db::DROP_RUN_EVENTS_MIGRATION_SQL,
-        fabro_db::PETRI_RECORDS_MIGRATION_SQL,
-        fabro_db::PETRI_PROJECTION_MIGRATION_SQL,
-    ])
+/// A run's two sides: Petri's records and blobs, which are still read
+/// through sqlx and so stay on SQLite, and the view tables, on SQLite or
+/// PostgreSQL.
+#[derive(Clone)]
+struct Db {
+    records: DbPool,
+    views:   Arc<TestDatabase>,
+}
+
+impl Db {
+    async fn new() -> Self {
+        Self {
+            records: test_support::in_memory_pool_with(&[
+                fabro_db::BLOBS_MIGRATION_SQL,
+                fabro_db::PETRI_RECORDS_MIGRATION_SQL,
+            ]),
+            views:   Arc::new(TestDatabase::new().await),
+        }
+    }
+
+    fn projector(&self) -> Arc<Projector> {
+        Projector::new(self.records.clone(), (**self.views).clone())
+    }
+
+    fn platform_records(&self) -> PlatformRecordStore {
+        PlatformRecordStore::new((**self.views).clone())
+    }
 }
 
 fn hello_bundle() -> PathBuf {
@@ -155,8 +174,8 @@ fn run_options(run_dir: &Path, run_id: RunId) -> RunOptions {
 
 /// The run's `run.created` platform record, as the create handler writes it,
 /// and the `running` lifecycle record the execute path writes.
-async fn create_run(pool: &DbPool, run_id: RunId, goal: &str) {
-    let store = PlatformRecordStore::new(pool.clone());
+async fn create_run(db: &Db, run_id: RunId, goal: &str) {
+    let store = db.platform_records();
     let mut spec = types_support::test_run_spec();
     spec.run_id = run_id;
     spec.admission = PetriAdmission {
@@ -238,7 +257,7 @@ async fn run_workflow(
 
 /// A scenario: its bundle installed, its run created in the database.
 struct Scenario {
-    pool:     DbPool,
+    db:       Db,
     run_id:   RunId,
     workflow: PathBuf,
     run_dir:  PathBuf,
@@ -249,11 +268,11 @@ struct Scenario {
 async fn scenario(name: &str, files: &[(&str, &str)], stubs: bool) -> Scenario {
     let root = tempfile::tempdir().expect("a temp dir");
     let workflow = install_bundle(root.path(), name, files).await;
-    let pool = pool();
+    let db = Db::new().await;
     let run_id = RunId::new();
-    create_run(&pool, run_id, name).await;
+    create_run(&db, run_id, name).await;
     Scenario {
-        pool,
+        db,
         run_id,
         workflow,
         run_dir: root.path().join("run"),
@@ -326,12 +345,12 @@ async fn parallel_scenario() -> Scenario {
 /// Run the scenario live: every append signals the projector, and the view
 /// settles before the run is compared with its rebuild.
 async fn run_live(scenario: &Scenario) -> Arc<Projector> {
-    let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let projector = scenario.db.projector();
     projector.signal(scenario.run_id);
-    let store = projector.observe_store(Arc::new(SqliteRunStore::new(scenario.pool.clone())));
+    let store = projector.observe_store(Arc::new(SqliteRunStore::new(scenario.db.records.clone())));
     run_workflow(
         store,
-        Arc::new(BlobStore::new(scenario.pool.clone())),
+        Arc::new(BlobStore::new(scenario.db.records.clone())),
         &scenario.run_dir,
         scenario.run_id,
         &scenario.workflow,
@@ -346,8 +365,8 @@ async fn run_live(scenario: &Scenario) -> Arc<Projector> {
 /// nothing wakes the view.
 async fn run_unobserved(scenario: &Scenario) {
     run_workflow(
-        Arc::new(SqliteRunStore::new(scenario.pool.clone())),
-        Arc::new(BlobStore::new(scenario.pool.clone())),
+        Arc::new(SqliteRunStore::new(scenario.db.records.clone())),
+        Arc::new(BlobStore::new(scenario.db.records.clone())),
         &scenario.run_dir,
         scenario.run_id,
         &scenario.workflow,
@@ -389,16 +408,16 @@ fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
 
 /// The stored view equals the view rebuilt from the records alone: the
 /// projection, the positions and the delivery sequence.
-async fn assert_view_equals_rebuild(pool: &DbPool, run_id: RunId) {
-    let stored = petri_support::stored_projection(pool, run_id)
+async fn assert_view_equals_rebuild(db: &Db, run_id: RunId) {
+    let stored = petri_support::stored_projection(&db.views, run_id)
         .await
         .expect("the stored projection reads")
         .expect("the run has a stored projection");
-    let (stored_positions, stored_stream_seq) = petri_support::stored_positions(pool, run_id)
+    let (stored_positions, stored_stream_seq) = petri_support::stored_positions(&db.views, run_id)
         .await
         .expect("the positions read")
         .expect("the run has positions");
-    let (rebuilt, positions, stream_seq) = petri_support::rebuild(pool, pool, run_id)
+    let (rebuilt, positions, stream_seq) = petri_support::rebuild(&db.records, &db.views, run_id)
         .await
         .expect("the run rebuilds");
     let rebuilt = rebuilt.expect("the rebuild has a projection");
@@ -414,7 +433,7 @@ async fn assert_view_equals_rebuild(pool: &DbPool, run_id: RunId) {
     positions.petri.sort();
     assert_eq!(stored_positions, positions);
     assert_eq!(stored_stream_seq, stream_seq);
-    let stream = petri_support::stored_stream(pool, run_id)
+    let stream = petri_support::stored_stream(&db.views, run_id)
         .await
         .expect("the stream reads");
     let seqs: Vec<u64> = stream.iter().map(|(seq, _, _)| *seq).collect();
@@ -425,8 +444,8 @@ async fn assert_view_equals_rebuild(pool: &DbPool, run_id: RunId) {
     );
 }
 
-async fn stage_states(pool: &DbPool, run_id: RunId) -> Vec<(String, StageState)> {
-    let stored = petri_support::stored_projection(pool, run_id)
+async fn stage_states(db: &Db, run_id: RunId) -> Vec<(String, StageState)> {
+    let stored = petri_support::stored_projection(&db.views, run_id)
         .await
         .expect("the stored projection reads")
         .expect("the run has a stored projection");
@@ -440,8 +459,8 @@ async fn stage_states(pool: &DbPool, run_id: RunId) -> Vec<(String, StageState)>
 async fn the_hello_bundle_projects_live_as_it_rebuilds() {
     let scenario = hello_scenario().await;
     run_live(&scenario).await;
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
-    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
+    let stored = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -451,7 +470,7 @@ async fn the_hello_bundle_projects_live_as_it_rebuilds() {
         stored.status
     );
     assert!(stored.conclusion.is_some(), "the run concluded");
-    let states = stage_states(&scenario.pool, scenario.run_id).await;
+    let states = stage_states(&scenario.db, scenario.run_id).await;
     assert!(
         states
             .iter()
@@ -466,8 +485,8 @@ async fn the_hello_bundle_projects_live_as_it_rebuilds() {
 async fn a_large_output_projects_as_its_blob_reference() {
     let scenario = large_output_scenario().await;
     run_live(&scenario).await;
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
-    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
+    let stored = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -487,8 +506,8 @@ async fn a_large_output_projects_as_its_blob_reference() {
 async fn a_command_workflow_projects_live_as_it_rebuilds() {
     let scenario = command_scenario().await;
     run_live(&scenario).await;
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
-    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
+    let stored = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -505,7 +524,7 @@ async fn a_command_workflow_projects_live_as_it_rebuilds() {
         say.output
     );
     assert!(say.timing.is_some());
-    let states = stage_states(&scenario.pool, scenario.run_id).await;
+    let states = stage_states(&scenario.db, scenario.run_id).await;
     assert_eq!(states.len(), 3, "start, say, exit: {states:?}");
 }
 
@@ -513,8 +532,8 @@ async fn a_command_workflow_projects_live_as_it_rebuilds() {
 async fn a_parallel_workflow_projects_its_branches_as_child_executions() {
     let scenario = parallel_scenario().await;
     run_live(&scenario).await;
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
-    let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
+    let stored = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -550,16 +569,16 @@ async fn dropped_wake_ups_are_caught_up_by_the_next_signal() {
     let scenario = command_scenario().await;
     run_unobserved(&scenario).await;
     assert!(
-        petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        petri_support::stored_projection(&scenario.db.views, scenario.run_id)
             .await
             .expect("reads")
             .is_none(),
         "nothing woke the view"
     );
-    let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let projector = scenario.db.projector();
     projector.signal(scenario.run_id);
     projector.settle(scenario.run_id).await;
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
     let report = projector
         .project_run(scenario.run_id)
         .await
@@ -573,13 +592,13 @@ async fn dropped_wake_ups_are_caught_up_by_the_next_signal() {
 async fn the_startup_pass_catches_up_a_view_nobody_signalled() {
     let scenario = command_scenario().await;
     run_unobserved(&scenario).await;
-    let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let projector = scenario.db.projector();
     let report = projector
         .startup_pass()
         .await
         .expect("the startup pass runs");
     assert_eq!((report.runs, report.projected), (1, 1));
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
     let again = projector
         .startup_pass()
         .await
@@ -594,7 +613,7 @@ async fn the_startup_pass_catches_up_a_view_nobody_signalled() {
 async fn concurrent_passes_over_one_run_commit_one_contiguous_stream() {
     let scenario = parallel_scenario().await;
     run_unobserved(&scenario).await;
-    let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let projector = scenario.db.projector();
     let mut passes = Vec::new();
     for _ in 0..4 {
         let projector = Arc::clone(&projector);
@@ -614,22 +633,22 @@ async fn concurrent_passes_over_one_run_commit_one_contiguous_stream() {
             .expect("a concurrent pass commits or skips");
     }
     projector.settle(scenario.run_id).await;
-    assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+    assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
 }
 
 /// Every Petri record of the run, as `(log, seq, recorded_at, record_json)`.
-async fn petri_rows(pool: &DbPool, run_id: RunId) -> Vec<(String, i64, i64, String)> {
+async fn petri_rows(db: &Db, run_id: RunId) -> Vec<(String, i64, i64, String)> {
     sqlx::query_as(
         "SELECT log, seq, recorded_at, record_json FROM petri_records WHERE run_id = ? ORDER BY \
          log, seq",
     )
     .bind(run_id.to_string())
-    .fetch_all(pool)
+    .fetch_all(&db.records)
     .await
     .expect("the records read")
 }
 
-async fn insert_petri_row(pool: &DbPool, run_id: RunId, row: &(String, i64, i64, String)) {
+async fn insert_petri_row(db: &Db, run_id: RunId, row: &(String, i64, i64, String)) {
     sqlx::query(
         "INSERT INTO petri_records (run_id, log, seq, recorded_at, record_json) VALUES (?, ?, ?, \
          ?, ?)",
@@ -639,53 +658,57 @@ async fn insert_petri_row(pool: &DbPool, run_id: RunId, row: &(String, i64, i64,
     .bind(row.1)
     .bind(row.2)
     .bind(&row.3)
-    .execute(pool)
+    .execute(&db.records)
     .await
     .expect("the record inserts");
 }
 
 /// A copy of the run in a fresh database: its blobs, its Petri run row and
 /// its platform records, but none of its Petri records yet.
-async fn copy_run_without_records(source: &DbPool, run_id: RunId) -> DbPool {
-    let target = pool();
+async fn copy_run_without_records(source: &Db, run_id: RunId) -> Db {
+    let target = Db::new().await;
     let blobs: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT hash, data FROM blobs")
-        .fetch_all(source)
+        .fetch_all(&source.records)
         .await
         .expect("the blobs read");
     for (hash, data) in blobs {
         sqlx::query("INSERT INTO blobs (hash, data) VALUES (?, ?)")
             .bind(hash)
             .bind(data)
-            .execute(&target)
+            .execute(&target.records)
             .await
             .expect("the blob inserts");
     }
     sqlx::query("INSERT INTO petri_runs (run_id, created_at_ms, owner_id, acquired_at_ms) VALUES (?, 0, NULL, NULL)")
         .bind(run_id.to_string())
-        .execute(&target)
+        .execute(&target.records)
         .await
         .expect("the run row inserts");
-    let platform: Vec<(i64, i64, String, String)> = sqlx::query_as(
-        "SELECT seq, recorded_at, kind, record_json FROM platform_records WHERE run_id = ? ORDER \
-         BY seq",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(source)
-    .await
-    .expect("the platform records read");
-    for (seq, recorded_at, kind, record_json) in platform {
-        sqlx::query(
-            "INSERT INTO platform_records (run_id, seq, recorded_at, kind, record_json) VALUES \
-             (?, ?, ?, ?, ?)",
+    for row in source
+        .views
+        .query(
+            "SELECT seq, recorded_at, kind, record_json FROM platform_records WHERE run_id = $1 \
+             ORDER BY seq",
         )
         .bind(run_id.to_string())
-        .bind(seq)
-        .bind(recorded_at)
-        .bind(kind)
-        .bind(record_json)
-        .execute(&target)
+        .fetch_all()
         .await
-        .expect("the platform record inserts");
+        .expect("the platform records read")
+    {
+        target
+            .views
+            .query(
+                "INSERT INTO platform_records (run_id, seq, recorded_at, kind, record_json) \
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(run_id.to_string())
+            .bind(row.try_get::<i64>("seq").expect("a seq"))
+            .bind(row.try_get::<i64>("recorded_at").expect("a time"))
+            .bind(row.try_get::<String>("kind").expect("a kind"))
+            .bind(row.try_get::<String>("record_json").expect("a record"))
+            .execute()
+            .await
+            .expect("the platform record inserts");
     }
     target
 }
@@ -698,8 +721,8 @@ async fn copy_run_without_records(source: &DbPool, run_id: RunId) -> DbPool {
 async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix() {
     let scenario = parallel_scenario().await;
     run_unobserved(&scenario).await;
-    let rows = petri_rows(&scenario.pool, scenario.run_id).await;
-    let replayed = copy_run_without_records(&scenario.pool, scenario.run_id).await;
+    let rows = petri_rows(&scenario.db, scenario.run_id).await;
+    let replayed = copy_run_without_records(&scenario.db, scenario.run_id).await;
 
     // The first half of every log: a prefix per log, the coordinator log
     // short of its finish.
@@ -721,7 +744,7 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
     for row in &first {
         insert_petri_row(&replayed, scenario.run_id, row).await;
     }
-    let before = Projector::new(replayed.clone(), replayed.clone());
+    let before = replayed.projector();
     let pass = before
         .project_run(scenario.run_id)
         .await
@@ -729,12 +752,12 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
     assert!(!pass.skipped);
     assert!(!pass.health.complete, "the run has not finished");
     let (positions_before, stream_before) =
-        petri_support::stored_positions(&replayed, scenario.run_id)
+        petri_support::stored_positions(&replayed.views, scenario.run_id)
             .await
             .expect("reads")
             .expect("positions");
     assert_eq!(pass.stream_seq, stream_before);
-    let stream_rows_before = petri_support::stored_stream(&replayed, scenario.run_id)
+    let stream_rows_before = petri_support::stored_stream(&replayed.views, scenario.run_id)
         .await
         .expect("reads")
         .len();
@@ -750,7 +773,7 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
         "{crashed:?}"
     );
     assert_eq!(
-        petri_support::stored_positions(&replayed, scenario.run_id)
+        petri_support::stored_positions(&replayed.views, scenario.run_id)
             .await
             .expect("reads")
             .expect("positions"),
@@ -759,15 +782,15 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
     );
 
     // A new projector, as a restarted server builds one.
-    let after = Projector::new(replayed.clone(), replayed.clone());
+    let after = replayed.projector();
     let report = after.startup_pass().await.expect("the restart catches up");
     assert_eq!((report.runs, report.projected), (1, 1));
     let (positions_after, stream_after) =
-        petri_support::stored_positions(&replayed, scenario.run_id)
+        petri_support::stored_positions(&replayed.views, scenario.run_id)
             .await
             .expect("reads")
             .expect("positions");
-    let stream_rows_after = petri_support::stored_stream(&replayed, scenario.run_id)
+    let stream_rows_after = petri_support::stored_stream(&replayed.views, scenario.run_id)
         .await
         .expect("reads");
     // Only the suffix was applied: the stream grew by the suffix's events,
@@ -793,13 +816,13 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
     assert_eq!(positions_after.platform_seq, positions_before.platform_seq);
     assert_view_equals_rebuild(&replayed, scenario.run_id).await;
     // And the copy agrees with the run projected in one go over the source.
-    let source = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let source = scenario.db.projector();
     source.startup_pass().await.expect("the source projects");
-    let whole = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    let whole = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
-    let pieced = petri_support::stored_projection(&replayed, scenario.run_id)
+    let pieced = petri_support::stored_projection(&replayed.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -813,7 +836,7 @@ async fn a_crash_between_the_record_commit_and_the_view_applies_only_the_suffix(
 async fn a_restarted_projector_agrees_over_nested_child_executions() {
     let scenario = parallel_scenario().await;
     run_unobserved(&scenario).await;
-    let rows = petri_rows(&scenario.pool, scenario.run_id).await;
+    let rows = petri_rows(&scenario.db, scenario.run_id).await;
     assert!(
         rows.iter()
             .filter(|row| row.0.starts_with("execution "))
@@ -824,8 +847,8 @@ async fn a_restarted_projector_agrees_over_nested_child_executions() {
         "the parallel run has child executions: {:?}",
         rows.iter().map(|row| &row.0).collect::<BTreeSet<_>>()
     );
-    let staged = copy_run_without_records(&scenario.pool, scenario.run_id).await;
-    let first = Projector::new(staged.clone(), staged.clone());
+    let staged = copy_run_without_records(&scenario.db, scenario.run_id).await;
+    let first = staged.projector();
     // The parent execution and the coordinator log up to the first child's
     // declaration go in first; a restart then sees the children.
     let (early, late): (Vec<_>, Vec<_>) = rows
@@ -842,20 +865,20 @@ async fn a_restarted_projector_agrees_over_nested_child_executions() {
         insert_petri_row(&staged, scenario.run_id, row).await;
     }
     drop(first);
-    let second = Projector::new(staged.clone(), staged.clone());
+    let second = staged.projector();
     second
         .startup_pass()
         .await
         .expect("the second projector passes");
     assert_view_equals_rebuild(&staged, scenario.run_id).await;
 
-    let whole = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let whole = scenario.db.projector();
     whole.startup_pass().await.expect("the source projects");
-    let one_go = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    let one_go = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
-    let restarted = petri_support::stored_projection(&staged, scenario.run_id)
+    let restarted = petri_support::stored_projection(&staged.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -875,23 +898,24 @@ async fn a_restarted_projector_agrees_over_nested_child_executions() {
 async fn a_torn_tail_holds_the_view_and_reports_the_run_incomplete() {
     let scenario = command_scenario().await;
     run_unobserved(&scenario).await;
-    let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let projector = scenario.db.projector();
     let clean = projector
         .project_run(scenario.run_id)
         .await
         .expect("the clean pass commits");
     assert!(clean.health.complete, "{:?}", clean.health.incomplete);
-    let (positions, stream_seq) = petri_support::stored_positions(&scenario.pool, scenario.run_id)
-        .await
-        .expect("reads")
-        .expect("positions");
-    let before = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    let (positions, stream_seq) =
+        petri_support::stored_positions(&scenario.db.views, scenario.run_id)
+            .await
+            .expect("reads")
+            .expect("positions");
+    let before = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
 
     // A record two past the head of the execution log.
-    let rows = petri_rows(&scenario.pool, scenario.run_id).await;
+    let rows = petri_rows(&scenario.db, scenario.run_id).await;
     let last = rows
         .iter()
         .filter(|row| row.0 == "execution 0")
@@ -900,7 +924,7 @@ async fn a_torn_tail_holds_the_view_and_reports_the_run_incomplete() {
     let mut torn: serde_json::Value = serde_json::from_str(&last.3).expect("the record is JSON");
     torn["seq"] = serde_json::json!(last.1 + 2);
     insert_petri_row(
-        &scenario.pool,
+        &scenario.db,
         scenario.run_id,
         &(last.0.clone(), last.1 + 2, last.2, torn.to_string()),
     )
@@ -917,7 +941,7 @@ async fn a_torn_tail_holds_the_view_and_reports_the_run_incomplete() {
         held.health
     );
     let (positions_after, stream_after) =
-        petri_support::stored_positions(&scenario.pool, scenario.run_id)
+        petri_support::stored_positions(&scenario.db.views, scenario.run_id)
             .await
             .expect("reads")
             .expect("positions");
@@ -926,7 +950,7 @@ async fn a_torn_tail_holds_the_view_and_reports_the_run_incomplete() {
         "the view did not advance past the tear"
     );
     assert_eq!(stream_after, stream_seq);
-    let after = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+    let after = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
         .await
         .expect("reads")
         .expect("stored");
@@ -944,7 +968,7 @@ async fn a_torn_tail_holds_the_view_and_reports_the_run_incomplete() {
 /// first, since they are no part of any batch.
 async fn in_recorded_order<'a>(
     rows: &'a [(String, i64, i64, String)],
-    staged: &DbPool,
+    staged: &Db,
     run_id: RunId,
 ) -> Vec<&'a (String, i64, i64, String)> {
     let (ledger, projected): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.0 == "resources");
@@ -979,15 +1003,15 @@ async fn a_pass_over_a_live_run_costs_its_new_records_not_the_run() {
     const BATCH: usize = 7;
     let scenario = parallel_scenario().await;
     run_unobserved(&scenario).await;
-    let rows = petri_rows(&scenario.pool, scenario.run_id).await;
-    let staged = copy_run_without_records(&scenario.pool, scenario.run_id).await;
+    let rows = petri_rows(&scenario.db, scenario.run_id).await;
+    let staged = copy_run_without_records(&scenario.db, scenario.run_id).await;
     let ordered = in_recorded_order(&rows, &staged, scenario.run_id).await;
     assert!(
         ordered.len() > 4 * BATCH,
         "enough records for several batches: {}",
         ordered.len()
     );
-    let projector = Projector::new(staged.clone(), staged.clone());
+    let projector = staged.projector();
     let mut replayed = Vec::new();
     for batch in ordered.chunks(BATCH) {
         for row in batch {
@@ -1029,8 +1053,8 @@ async fn a_restart_and_the_idle_period_drop_the_cache_and_one_full_replay_rebuil
     const BATCH: usize = 5;
     let scenario = parallel_scenario().await;
     run_unobserved(&scenario).await;
-    let rows = petri_rows(&scenario.pool, scenario.run_id).await;
-    let staged = copy_run_without_records(&scenario.pool, scenario.run_id).await;
+    let rows = petri_rows(&scenario.db, scenario.run_id).await;
+    let staged = copy_run_without_records(&scenario.db, scenario.run_id).await;
     let ordered = in_recorded_order(&rows, &staged, scenario.run_id).await;
     let half = ordered.len() / 2;
     assert!(half > 3 * BATCH, "enough records: {}", ordered.len());
@@ -1044,7 +1068,7 @@ async fn a_restart_and_the_idle_period_drop_the_cache_and_one_full_replay_rebuil
     for row in feed(half) {
         insert_petri_row(&staged, scenario.run_id, row).await;
     }
-    let before = Projector::new(staged.clone(), staged.clone());
+    let before = staged.projector();
     let first = committed_pass(&before, scenario.run_id).await;
     assert_eq!(
         first.replayed_records, half,
@@ -1059,7 +1083,7 @@ async fn a_restart_and_the_idle_period_drop_the_cache_and_one_full_replay_rebuil
 
     // A restarted server builds a new projector: no cache, and the next
     // pass replays the run whole once.
-    let after = Projector::new(staged.clone(), staged.clone());
+    let after = staged.projector();
     assert!(
         !petri_support::cache_held(&after, scenario.run_id),
         "a restart holds no cache"
@@ -1133,7 +1157,7 @@ async fn gate_run_of(workflow: impl FnOnce(&Path) -> String) -> GateRun {
         false,
     )
     .await;
-    let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
+    let projector = scenario.db.projector();
     projector.signal(scenario.run_id);
     GateRun {
         scenario,
@@ -1158,9 +1182,9 @@ impl GateRun {
             &runtime,
         );
         let interviewer = FabroInterviewer::new(Arc::new(ControlInterviewer::new()), approval);
-        let store = self
-            .projector
-            .observe_store(Arc::new(SqliteRunStore::new(self.scenario.pool.clone())));
+        let store = self.projector.observe_store(Arc::new(SqliteRunStore::new(
+            self.scenario.db.records.clone(),
+        )));
         let request = support::run_request(
             &self.scenario.run_id.to_string(),
             &self.scenario.run_dir,
@@ -1179,7 +1203,7 @@ impl GateRun {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let stored =
-                petri_support::stored_projection(&self.scenario.pool, self.scenario.run_id)
+                petri_support::stored_projection(&self.scenario.db.views, self.scenario.run_id)
                     .await
                     .expect("the stored projection reads");
             if let Some(stored) = stored.filter(|stored| !stored.pending_interviews.is_empty()) {
@@ -1194,7 +1218,7 @@ impl GateRun {
     }
 
     async fn stored(&self) -> fabro_types::RunProjection {
-        petri_support::stored_projection(&self.scenario.pool, self.scenario.run_id)
+        petri_support::stored_projection(&self.scenario.db.views, self.scenario.run_id)
             .await
             .expect("the stored projection reads")
             .expect("the run has a stored projection")
@@ -1214,11 +1238,11 @@ async fn an_expired_question_is_pending_while_the_gate_waits_and_closes_on_the_e
         tokio::spawn(async move { gate.run(Approval::Prompt).await })
     };
     let pending = {
-        let pool = gate.scenario.pool.clone();
+        let db = gate.scenario.db.clone();
         let run_id = gate.scenario.run_id;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let stored = petri_support::stored_projection(&pool, run_id)
+            let stored = petri_support::stored_projection(&db.views, run_id)
                 .await
                 .expect("the stored projection reads");
             if let Some(stored) = stored.filter(|stored| !stored.pending_interviews.is_empty()) {
@@ -1277,7 +1301,7 @@ async fn an_expired_question_is_pending_while_the_gate_waits_and_closes_on_the_e
         .stage(&StageId::new("gate", 1))
         .expect("the gate is a stage");
     assert_eq!(gate_stage.state, StageState::Succeeded);
-    assert_view_equals_rebuild(&gate.scenario.pool, gate.scenario.run_id).await;
+    assert_view_equals_rebuild(&gate.scenario.db, gate.scenario.run_id).await;
 }
 
 /// A gate's choices carry what choosing them means and a sample of what
@@ -1323,7 +1347,7 @@ async fn a_pending_question_carries_its_choice_descriptions_previews_and_context
 
     running.await.expect("the run task ends");
     assert!(gate.markers.join("no").exists(), "the default ran");
-    assert_view_equals_rebuild(&gate.scenario.pool, gate.scenario.run_id).await;
+    assert_view_equals_rebuild(&gate.scenario.db, gate.scenario.run_id).await;
 }
 
 /// An auto-approved run answers its gate at once: the delivered answer
@@ -1353,14 +1377,14 @@ async fn an_auto_approved_answer_closes_the_question_in_the_projection() {
         .stage(&StageId::new("gate", 1))
         .expect("the gate is a stage");
     assert_eq!(gate_stage.state, StageState::Succeeded);
-    let states = stage_states(&gate.scenario.pool, gate.scenario.run_id).await;
+    let states = stage_states(&gate.scenario.db, gate.scenario.run_id).await;
     assert!(
         states
             .iter()
             .any(|(label, state)| label == "yes@1" && *state == StageState::Succeeded),
         "{states:?}"
     );
-    assert_view_equals_rebuild(&gate.scenario.pool, gate.scenario.run_id).await;
+    assert_view_equals_rebuild(&gate.scenario.db, gate.scenario.run_id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1370,8 +1394,9 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
 
     for rejection in [None, Some("the push was rejected")] {
         let scenario = command_scenario().await;
-        let projector = Projector::new(scenario.pool.clone(), scenario.pool.clone());
-        let store = projector.observe_store(Arc::new(SqliteRunStore::new(scenario.pool.clone())));
+        let projector = scenario.db.projector();
+        let store =
+            projector.observe_store(Arc::new(SqliteRunStore::new(scenario.db.records.clone())));
         let finalizer = Arc::new(TestFinalizer::new(rejection));
         let runtime = finalization::test_runtime(finalizer.clone())
             .store(store)
@@ -1398,7 +1423,7 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
             loop {
                 projector.signal(scenario.run_id);
                 projector.settle(scenario.run_id).await;
-                let pending = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+                let pending = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
                     .await
                     .unwrap()
                     .unwrap();
@@ -1415,7 +1440,7 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
         assert_eq!(pending.status, RunStatus::Running);
         assert!(pending.conclusion.is_none());
         assert!(!task.is_finished());
-        assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+        assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
         let summary = fabro_types::DiffSummary {
             files_changed: 1,
             additions:     2,
@@ -1423,7 +1448,7 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
         };
         let head_sha = "0123456789012345678901234567890123456789";
         let patch_blob = BlobHash::new(b"final patch");
-        let platform = PlatformRecordStore::new(scenario.pool.clone());
+        let platform = scenario.db.platform_records();
         for record in [
             PlatformRecord::Checkpoint(CheckpointRecord {
                 execution:      0,
@@ -1459,7 +1484,7 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
             }
         );
         projector.settle(scenario.run_id).await;
-        let stored = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        let stored = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
             .await
             .unwrap()
             .unwrap();
@@ -1502,7 +1527,7 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
             Some(fabro_types::format_blob_ref(&patch_blob).as_str())
         );
         assert!(!conclusion.stages.is_empty());
-        assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+        assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
 
         // A later worker lifecycle cannot replace the committed terminal
         // result or conclusion, even if its status disagrees.
@@ -1514,7 +1539,9 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
                 reason: FailureReason::PublishFailed,
             },
         };
-        PlatformRecordStore::new(scenario.pool.clone())
+        scenario
+            .db
+            .platform_records()
             .append(
                 &scenario.run_id,
                 &PlatformRecord::RunLifecycle(
@@ -1531,7 +1558,7 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
             .unwrap();
         projector.signal(scenario.run_id);
         projector.settle(scenario.run_id).await;
-        let after = petri_support::stored_projection(&scenario.pool, scenario.run_id)
+        let after = petri_support::stored_projection(&scenario.db.views, scenario.run_id)
             .await
             .unwrap()
             .unwrap();
@@ -1540,6 +1567,6 @@ async fn required_finalization_projects_only_the_committed_overall_result() {
             serde_json::to_value(after.conclusion).unwrap(),
             serde_json::to_value(stored.conclusion).unwrap()
         );
-        assert_view_equals_rebuild(&scenario.pool, scenario.run_id).await;
+        assert_view_equals_rebuild(&scenario.db, scenario.run_id).await;
     }
 }

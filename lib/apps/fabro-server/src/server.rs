@@ -1236,10 +1236,10 @@ impl AppState {
             .and_then(|runs| runs.get(run_id).map(|managed_run| managed_run.status))
     }
 
-    /// The pool the Petri view tables live in, so a test can read them.
+    /// The database the Petri view tables live in, so a test can read them.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn test_petri_view_pool(&self) -> DbPool {
-        self.stores.runs.run_summary_store().pool()
+    pub fn test_petri_views(&self) -> sqly::Database {
+        self.stores.runs.run_summary_store().database().clone()
     }
 
     /// A worker token for `run_id` with the plain `run:worker` scope, as the
@@ -2586,7 +2586,10 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     // Petri's records live on the shared pool; the view tables live where the
     // run summary store keeps the `runs` row (the same database in the
     // server, a fixture of its own in a test).
-    let petri_projector = Projector::new(db_pool.clone(), store.run_summary_store().pool());
+    let petri_projector = Projector::new(
+        db_pool.clone(),
+        store.run_summary_store().database().clone(),
+    );
     {
         let projector = Arc::clone(&petri_projector);
         store.set_platform_record_hook(Arc::new(move |run_id| projector.signal(run_id)));

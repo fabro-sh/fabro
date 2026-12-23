@@ -482,14 +482,10 @@ mod tests {
         );
         projection.status = RunStatus::Submitted;
         let summaries = store.run_summary_store();
-        let mut transaction = summaries.pool().begin().await.unwrap();
-        RunSummaryStore::write_petri_run_row_on_connection(
-            &mut transaction,
-            &fixtures::RUN_1,
-            &projection,
-        )
-        .await
-        .unwrap();
+        let mut transaction = summaries.database().begin_write().await.unwrap();
+        RunSummaryStore::write_petri_run_row(&mut transaction, &fixtures::RUN_1, &projection)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
 
         let runs = scan_runs_combined(&store, temp.path()).await.unwrap();
