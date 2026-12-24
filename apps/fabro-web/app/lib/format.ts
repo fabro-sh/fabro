@@ -3,10 +3,13 @@
  * Examples: "23s", "7m", "2h 15m", "3d"
  */
 export function formatElapsedSecs(secs: number): string {
-  if (secs < 60) return `${Math.round(secs)}s`;
-  const minutes = Math.floor(secs / 60);
+  // Round to whole seconds before picking the units, so 59.6 is "1m" and not "60s",
+  // and 119.6 is "2m" and not "1m 60s".
+  const total = Math.round(secs);
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
   if (minutes < 60) {
-    const remainSecs = Math.round(secs % 60);
+    const remainSecs = total % 60;
     return remainSecs > 0 ? `${minutes}m ${remainSecs}s` : `${minutes}m`;
   }
   const hours = Math.floor(minutes / 60);
@@ -42,8 +45,9 @@ export function formatTokensPerSecond(tps: number | null | undefined): string {
  * Format a byte count for display (e.g., "1.23 MB", "247.32 KB", "742 B").
  */
 export function formatBytes(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
-  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(2)} MB`;
+  // Pick the unit from the rounded value, so 999,999 bytes is "1.00 MB" and not "1000.00 KB".
+  if (Number((bytes / 1e6).toFixed(2)) >= 1000) return `${(bytes / 1e9).toFixed(2)} GB`;
+  if (Number((bytes / 1e3).toFixed(2)) >= 1000) return `${(bytes / 1e6).toFixed(2)} MB`;
   if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(2)} KB`;
   return `${bytes} B`;
 }
@@ -88,9 +92,10 @@ export function formatAbsoluteTs(iso: string): string {
  * Format seconds into a duration string for display (e.g., "1m 12s", "23s").
  */
 export function formatDurationSecs(secs: number): string {
-  if (secs < 60) return `${Math.round(secs)}s`;
-  const minutes = Math.floor(secs / 60);
-  const remainSecs = Math.round(secs % 60);
+  const total = Math.round(secs);
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  const remainSecs = total % 60;
   if (minutes < 60) {
     return remainSecs > 0 ? `${minutes}m ${remainSecs}s` : `${minutes}m`;
   }
@@ -100,23 +105,28 @@ export function formatDurationSecs(secs: number): string {
 }
 
 export function formatDurationMs(ms: number, fractionDigits = 1): string {
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) {
-    const seconds = ms / 1000;
+  // Each format is chosen from the value rounded to its smallest unit and then split, so a
+  // duration just under a boundary carries over ("2m", not "1m 60s"; "1s", not "1000ms").
+  if (Math.round(ms) < 1000) return `${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  if (Number(seconds.toFixed(fractionDigits)) < 60) {
     return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(fractionDigits)}s`;
   }
-  if (ms < 3_600_000) {
-    const minutes = Math.floor(ms / 60_000);
-    const seconds = Math.round((ms % 60_000) / 1000);
-    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  const totalSeconds = Math.round(seconds);
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const remainSecs = totalSeconds % 60;
+    return remainSecs > 0 ? `${minutes}m ${remainSecs}s` : `${minutes}m`;
   }
-  if (ms < 86_400_000) {
-    const hours = Math.floor(ms / 3_600_000);
-    const minutes = Math.round((ms % 3_600_000) / 60_000);
+  const totalMinutes = Math.round(ms / 60_000);
+  if (totalMinutes < 1440) {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
     return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   }
-  const days = Math.floor(ms / 86_400_000);
-  const hours = Math.round((ms % 86_400_000) / 3_600_000);
+  const totalHours = Math.round(ms / 3_600_000);
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
   return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
 }
 
