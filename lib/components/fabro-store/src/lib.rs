@@ -13,7 +13,6 @@ mod run_sessions;
 mod run_summary;
 mod run_summary_store;
 mod serializable_projection;
-mod sqlite_row;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

@@ -1,18 +1,18 @@
-//! SQLite storage for the events of Ask Fabro sessions.
+//! Database storage for the events of Ask Fabro sessions.
 //!
 //! A session's events are numbered per session, from 1, in the order they
-//! are appended; an append allocates the next number under the write lock,
-//! so two writers of one session never share a number. Every committed
+//! are appended; an append allocates the next number under the session's
+//! lock, so two writers of one session never share a number. Every committed
 //! event is also published to the store's subscribers, which is how a
 //! client attached to a session sees a turn as it runs.
 
 use chrono::{DateTime, Utc};
+use fabro_db::LockScope;
 use fabro_types::{RunId, SessionEvent, SessionEventBody, SessionId};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqlitePool};
+use sqly::{Database, Row};
 use tokio::sync::broadcast;
 
-use crate::{Error, Result, sqlite_row};
+use crate::{Error, Result, row};
 
 const RECORD_NAME: &str = "run session event";
 
@@ -20,10 +20,9 @@ const RECORD_NAME: &str = "run session event";
 /// is told it lagged and has to replay from the table.
 const LIVE_CAPACITY: usize = 1024;
 
-/// Reads and writes session events in SQLite and publishes each committed
-/// one.
+/// Reads and writes session events and publishes each committed one.
 pub struct RunSessionEventStore {
-    pool: SqlitePool,
+    db:   Database,
     live: broadcast::Sender<SessionEvent>,
 }
 
@@ -36,9 +35,9 @@ impl std::fmt::Debug for RunSessionEventStore {
 
 impl RunSessionEventStore {
     #[must_use]
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(db: Database) -> Self {
         let (live, _) = broadcast::channel(LIVE_CAPACITY);
-        Self { pool, live }
+        Self { db, live }
     }
 
     /// Record `body` as the session's next event and publish it.
@@ -54,32 +53,38 @@ impl RunSessionEventStore {
             serde_json::to_string(properties.get("properties").ok_or_else(|| {
                 Error::InvalidEvent("session event body has no properties".into())
             })?)?;
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let last_seq: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(seq) FROM run_session_events WHERE session_id = ?")
-                .bind(session_id.to_string())
-                .fetch_one(&mut *transaction)
-                .await?;
+        // JSON escapes a NUL character, the IDs are generated and the event
+        // name is fixed, so this write holds no NUL to reject.
+        let session_key = session_id.to_string();
+        let mut transaction = self.db.begin_write().await?;
+        fabro_db::lock_scope(&mut transaction, LockScope::Session(&session_key)).await?;
+        let last_seq: Option<i64> = transaction
+            .query("SELECT MAX(seq) AS last_seq FROM run_session_events WHERE session_id = $1")
+            .bind(&session_key)
+            .fetch_one()
+            .await?
+            .try_get("last_seq")?;
         let seq = u32::try_from(last_seq.unwrap_or(0))
             .ok()
             .and_then(|last| last.checked_add(1))
             .ok_or(Error::EventSequenceExhausted { max_seq: u32::MAX })?;
-        sqlx::query(
-            r"
+        transaction
+            .query(
+                r"
 INSERT INTO run_session_events (
     session_id, seq, run_id, turn_id, event_name, recorded_at_ms, properties_json
-) VALUES (?, ?, ?, ?, ?, ?, ?)
+) VALUES ($1, $2, $3, $4, $5, $6, $7)
 ",
-        )
-        .bind(session_id.to_string())
-        .bind(i64::from(seq))
-        .bind(run_id.to_string())
-        .bind(body.turn_id().map(|turn_id| turn_id.to_string()))
-        .bind(body.event_name())
-        .bind(ts.timestamp_millis())
-        .bind(properties_json)
-        .execute(&mut *transaction)
-        .await?;
+            )
+            .bind(session_key)
+            .bind(i64::from(seq))
+            .bind(run_id.to_string())
+            .bind(body.turn_id().map(|turn_id| turn_id.to_string()))
+            .bind(body.event_name())
+            .bind(ts.timestamp_millis())
+            .bind(properties_json)
+            .execute()
+            .await?;
         transaction.commit().await?;
         let event = SessionEvent {
             seq,
@@ -101,47 +106,53 @@ INSERT INTO run_session_events (
         since_seq: u32,
         limit: usize,
     ) -> Result<Vec<SessionEvent>> {
-        let rows = sqlx::query(
-            r"
+        let rows = self
+            .db
+            .query(
+                r"
 SELECT session_id, seq, run_id, event_name, recorded_at_ms, properties_json
 FROM run_session_events
-WHERE session_id = ? AND seq >= ?
+WHERE session_id = $1 AND seq >= $2
 ORDER BY seq ASC
-LIMIT ?
+LIMIT $3
 ",
-        )
-        .bind(session_id.to_string())
-        .bind(i64::from(since_seq))
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(session_id.to_string())
+            .bind(i64::from(since_seq))
+            .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+            .fetch_all()
+            .await?;
         rows.iter().map(event_from_row).collect()
     }
 
     /// Every event of every session of `run_id`, session by session in
     /// sequence order.
     pub async fn list_for_run(&self, run_id: RunId) -> Result<Vec<SessionEvent>> {
-        let rows = sqlx::query(
-            r"
+        let rows = self
+            .db
+            .query(
+                r"
 SELECT session_id, seq, run_id, event_name, recorded_at_ms, properties_json
 FROM run_session_events
-WHERE run_id = ?
+WHERE run_id = $1
 ORDER BY session_id ASC, seq ASC
 ",
-        )
-        .bind(run_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(run_id.to_string())
+            .fetch_all()
+            .await?;
         rows.iter().map(event_from_row).collect()
     }
 
     /// The sequence number of the session's latest event, if it has any.
     pub async fn last_seq(&self, session_id: SessionId) -> Result<Option<u32>> {
-        let last_seq: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(seq) FROM run_session_events WHERE session_id = ?")
-                .bind(session_id.to_string())
-                .fetch_one(&self.pool)
-                .await?;
+        let last_seq: Option<i64> = self
+            .db
+            .query("SELECT MAX(seq) AS last_seq FROM run_session_events WHERE session_id = $1")
+            .bind(session_id.to_string())
+            .fetch_one()
+            .await?
+            .try_get("last_seq")?;
         last_seq
             .map(|seq| {
                 u32::try_from(seq).map_err(|_| {
@@ -153,12 +164,14 @@ ORDER BY session_id ASC, seq ASC
 
     /// The run that owns `session_id`, from the session's creation event.
     pub async fn owner(&self, session_id: SessionId) -> Result<Option<RunId>> {
-        let run_id: Option<String> = sqlx::query_scalar(
-            "SELECT run_id FROM run_session_events WHERE session_id = ? AND seq = 1",
-        )
-        .bind(session_id.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
+        let run_id: Option<String> = self
+            .db
+            .query("SELECT run_id FROM run_session_events WHERE session_id = $1 AND seq = 1")
+            .bind(session_id.to_string())
+            .fetch_optional()
+            .await?
+            .map(|row| row.try_get("run_id"))
+            .transpose()?;
         run_id
             .map(|run_id| {
                 run_id.parse::<RunId>().map_err(|error| {
@@ -170,9 +183,11 @@ ORDER BY session_id ASC, seq ASC
 
     /// Forget every session event of `run_id`.
     pub async fn delete_for_run(&self, run_id: RunId) -> Result<u64> {
-        let result = sqlx::query("DELETE FROM run_session_events WHERE run_id = ?")
+        let result = self
+            .db
+            .query("DELETE FROM run_session_events WHERE run_id = $1")
             .bind(run_id.to_string())
-            .execute(&self.pool)
+            .execute()
             .await?;
         Ok(result.rows_affected())
     }
@@ -186,7 +201,7 @@ ORDER BY session_id ASC, seq ASC
     }
 }
 
-fn event_from_row(row: &SqliteRow) -> Result<SessionEvent> {
+fn event_from_row(row: &Row) -> Result<SessionEvent> {
     let session_id: String = row.try_get("session_id")?;
     let session_id = session_id.parse::<SessionId>().map_err(|error| {
         Error::InvalidEvent(format!("stored {RECORD_NAME} session id: {error}"))
@@ -198,7 +213,7 @@ fn event_from_row(row: &SqliteRow) -> Result<SessionEvent> {
     let run_id = run_id
         .parse::<RunId>()
         .map_err(|error| Error::InvalidEvent(format!("stored {RECORD_NAME} run id: {error}")))?;
-    let ts = sqlite_row::timestamp_from_row(row, RECORD_NAME, "recorded_at_ms")?;
+    let ts = row::timestamp_from_row(row, RECORD_NAME, "recorded_at_ms")?;
     let event_name: String = row.try_get("event_name")?;
     let properties_json: String = row.try_get("properties_json")?;
     let properties: serde_json::Value = serde_json::from_str(&properties_json)?;
@@ -217,19 +232,22 @@ fn event_from_row(row: &SqliteRow) -> Result<SessionEvent> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use chrono::TimeZone;
+    use fabro_db::test_support::TestDatabase;
     use fabro_types::session_event::{
         SessionAssistantDeltaProps, SessionCreatedProps, SessionTurnStartedProps,
     };
     use fabro_types::{TurnId, fixtures};
+    use tokio::task::JoinSet;
 
     use super::*;
-    use crate::test_support;
 
-    fn store() -> RunSessionEventStore {
-        RunSessionEventStore::new(test_support::in_memory_pool_with(&[
-            fabro_db::RUN_SESSION_EVENTS_MIGRATION_SQL,
-        ]))
+    async fn store() -> (TestDatabase, RunSessionEventStore) {
+        let db = TestDatabase::new().await;
+        let store = RunSessionEventStore::new((*db).clone());
+        (db, store)
     }
 
     fn created() -> SessionEventBody {
@@ -249,7 +267,7 @@ mod tests {
 
     #[tokio::test]
     async fn appends_number_a_session_from_one_and_read_back_in_order() {
-        let store = store();
+        let (_db, store) = store().await;
         let session_id = SessionId::new();
         let turn_id = TurnId::new();
         let ts = Utc.with_ymd_and_hms(2026, 9, 18, 12, 0, 0).unwrap();
@@ -280,7 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn sessions_are_numbered_apart_and_owned_by_their_run() {
-        let store = store();
+        let (_db, store) = store().await;
         let first = SessionId::new();
         let second = SessionId::new();
         let ts = Utc::now();
@@ -324,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_sees_each_committed_event() {
-        let store = store();
+        let (_db, store) = store().await;
         let session_id = SessionId::new();
         let mut live = store.subscribe();
         let ts = Utc::now();
@@ -347,5 +365,72 @@ mod tests {
 
         assert_eq!(live.recv().await.unwrap(), appended);
         assert_eq!(live.recv().await.unwrap(), delta);
+    }
+
+    /// Concurrent writers of one session each get the next number. Without
+    /// the session lock, PostgreSQL writers read the same `MAX(seq)` and all
+    /// but one fail on the duplicate key.
+    #[tokio::test]
+    async fn concurrent_appends_to_one_session_get_distinct_numbers() {
+        const WRITERS: u32 = 4;
+        const APPENDS: u32 = 25;
+        let (_db, store) = store().await;
+        let store = Arc::new(store);
+        let session_id = SessionId::new();
+
+        let mut tasks = JoinSet::new();
+        for _ in 0..WRITERS {
+            let store = Arc::clone(&store);
+            tasks.spawn(async move {
+                for _ in 0..APPENDS {
+                    store
+                        .append(
+                            fixtures::RUN_1,
+                            session_id,
+                            turn_started(TurnId::new()),
+                            Utc::now(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+
+        let seqs: Vec<u32> = store
+            .list_from(session_id, 1, 1000)
+            .await
+            .unwrap()
+            .iter()
+            .map(|event| event.seq)
+            .collect();
+        assert_eq!(seqs, (1..=WRITERS * APPENDS).collect::<Vec<_>>());
+    }
+
+    /// JSON escapes a NUL character, which both databases store in a JSON
+    /// text column, so agent output holding one round-trips.
+    #[tokio::test]
+    async fn a_nul_character_in_event_text_round_trips() {
+        let (_db, store) = store().await;
+        let session_id = SessionId::new();
+        let ts = Utc.with_ymd_and_hms(2026, 9, 18, 12, 0, 0).unwrap();
+        let appended = store
+            .append(
+                fixtures::RUN_1,
+                session_id,
+                SessionEventBody::AssistantDelta(SessionAssistantDeltaProps {
+                    turn_id: TurnId::new(),
+                    delta:   "before\0after".to_string(),
+                }),
+                ts,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(store.list_from(session_id, 1, 10).await.unwrap(), vec![
+            appended
+        ]);
     }
 }
