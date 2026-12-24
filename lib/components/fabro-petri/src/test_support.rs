@@ -25,6 +25,7 @@ use petri_execution::events::{self, RunEvent};
 use petri_execution::{Access, CoordinatorEvent, RunKey, RunStore as _};
 use petri_store::StoreError;
 pub use petri_testkit::run_store;
+use sqly::Database;
 use tracing::warn;
 
 use crate::SqliteRunStore;
@@ -142,11 +143,11 @@ impl PlatformRecords for MemoryPlatformRecords {
 
 /// The run's projection rebuilt from its records alone, with nothing
 /// stored: what a fresh projector would commit over the same records. A test
-/// compares it with the live view. `records` and `views` are the two pools
+/// compares it with the live view. `records` and `views` are what
 /// [`Projector::new`] takes.
 pub async fn rebuild(
     records: &DbPool,
-    views: &DbPool,
+    views: &Database,
     run_id: RunId,
 ) -> Result<(Option<RunProjection>, Positions, u64), ProjectError> {
     let store = SqliteRunStore::new(records.clone());
@@ -178,10 +179,10 @@ pub async fn rebuild(
     Ok((view.projection, positions, stream_seq))
 }
 
-/// The stored view's positions and stream sequence; `views` is the pool
-/// the view tables live in.
+/// The stored view's positions and stream sequence; `views` is the
+/// database the view tables live in.
 pub async fn stored_positions(
-    views: &DbPool,
+    views: &Database,
     run_id: RunId,
 ) -> Result<Option<(Positions, u64)>, ProjectError> {
     projector::stored_positions(views, run_id).await
@@ -189,40 +190,49 @@ pub async fn stored_positions(
 
 /// The stored view's projection, for a test or a reader outside the store.
 pub async fn stored_projection(
-    views: &DbPool,
+    views: &Database,
     run_id: RunId,
 ) -> Result<Option<RunProjection>, ProjectError> {
-    let json: Option<String> =
-        sqlx::query_scalar("SELECT projection_json FROM petri_projection WHERE run_id = ?")
-            .bind(run_id.to_string())
-            .fetch_optional(views)
-            .await
-            .map_err(ProjectError::Database)?;
-    json.map(|json| serde_json::from_str(&json).map_err(ProjectError::Encode))
-        .transpose()
+    let row = views
+        .query("SELECT projection_json FROM petri_projection WHERE run_id = $1")
+        .bind(run_id.to_string())
+        .fetch_optional()
+        .await?;
+    row.map(|row| {
+        let json: String = row.try_get("projection_json")?;
+        serde_json::from_str(&json).map_err(ProjectError::Encode)
+    })
+    .transpose()
 }
 
 /// The stream rows of a run: `(stream_seq, item_kind, item_id)`, in order.
 pub async fn stored_stream(
-    views: &DbPool,
+    views: &Database,
     run_id: RunId,
 ) -> Result<Vec<(u64, String, String)>, ProjectError> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT stream_seq, item_kind, item_id FROM petri_stream WHERE run_id = ? ORDER BY stream_seq",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(views)
-    .await
-    .map_err(ProjectError::Database)?;
-    Ok(rows
-        .into_iter()
-        .map(|(seq, kind, id)| (u64::try_from(seq).unwrap_or(0), kind, id))
-        .collect())
+    let rows = views
+        .query(
+            "SELECT stream_seq, item_kind, item_id FROM petri_stream WHERE run_id = $1 ORDER BY \
+             stream_seq",
+        )
+        .bind(run_id.to_string())
+        .fetch_all()
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let seq: i64 = row.try_get("stream_seq")?;
+            Ok((
+                u64::try_from(seq).unwrap_or(0),
+                row.try_get("item_kind")?,
+                row.try_get("item_id")?,
+            ))
+        })
+        .collect()
 }
 
 /// Every stored platform record of a run, for a reader outside the store.
 pub async fn stored_platform_records(
-    views: &DbPool,
+    views: &Database,
     run_id: RunId,
 ) -> Result<Vec<StoredPlatformRecord>, ProjectError> {
     PlatformRecordStore::new(views.clone())

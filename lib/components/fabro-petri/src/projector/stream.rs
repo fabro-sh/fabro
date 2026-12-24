@@ -1,9 +1,9 @@
 //! The run's stream as the view tables hold it: one row per folded item,
 //! written by a pass and read back in `stream_seq` order.
 
-use fabro_db::DbPool;
 use fabro_types::{RunId, RunStreamItem, RunStreamItemKind};
 use petri_execution::events::{EventId, EventSource};
+use sqly::Database;
 
 use super::{Positions, ProjectError};
 use crate::projection::{Item, RunView};
@@ -56,23 +56,26 @@ pub(crate) fn stream_rows(
 /// The run's stream past the cursor, read from the view tables: up to
 /// `limit` rows with `stream_seq > after`, in order, in Fabro's envelope.
 pub(super) async fn stream_after(
-    views: &DbPool,
+    views: &Database,
     run_id: RunId,
     after: u64,
     limit: usize,
 ) -> Result<Vec<RunStreamItem>, ProjectError> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-        "SELECT stream_seq, item_kind, item_id, event_json FROM petri_stream WHERE run_id = ? AND \
-         stream_seq > ? ORDER BY stream_seq LIMIT ?",
-    )
-    .bind(run_id.to_string())
-    .bind(column(after))
-    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-    .fetch_all(views)
-    .await
-    .map_err(ProjectError::Database)?;
-    rows.into_iter()
-        .map(|(stream_seq, item_kind, item_id, event_json)| {
+    let rows = views
+        .query(
+            "SELECT stream_seq, item_kind, item_id, event_json FROM petri_stream WHERE run_id = \
+             $1 AND stream_seq > $2 ORDER BY stream_seq LIMIT $3",
+        )
+        .bind(run_id.to_string())
+        .bind(column(after))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all()
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let stream_seq: i64 = row.try_get("stream_seq")?;
+            let item_kind: String = row.try_get("item_kind")?;
+            let event_json: String = row.try_get("event_json")?;
             let item: serde_json::Value =
                 serde_json::from_str(&event_json).map_err(ProjectError::Encode)?;
             let kind = match item_kind.as_str() {
@@ -87,7 +90,7 @@ pub(super) async fn stream_after(
                 run_id,
                 stream_seq: u64::try_from(stream_seq).unwrap_or(0),
                 kind,
-                id: item_id,
+                id: row.try_get("item_id")?,
                 recorded_at,
                 item,
             })

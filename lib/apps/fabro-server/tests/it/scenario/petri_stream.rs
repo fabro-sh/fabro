@@ -272,7 +272,7 @@ async fn a_reconnecting_client_receives_every_stream_item_once_in_order() {
     // their events, as a checkpoint or a notice would be, then let them go.
     wait_for_marker(&markers.path().join("a.started"));
     wait_for_marker(&markers.path().join("b.started"));
-    let platform = PlatformRecordStore::new(state.test_petri_view_pool());
+    let platform = PlatformRecordStore::new(state.test_petri_views());
     let notice = platform
         .append(
             &id,

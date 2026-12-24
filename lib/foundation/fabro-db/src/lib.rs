@@ -35,31 +35,9 @@ pub type DbPool = sqlx::SqlitePool;
 /// The blob-table migration (`blobs`).
 pub const BLOBS_MIGRATION_SQL: &str = include_str!("../sqlx-migrations/2026081301_blobs.sql");
 
-/// The run summary migration (`runs`).
-pub const RUNS_MIGRATION_SQL: &str = include_str!("../sqlx-migrations/2026071104_runs.sql");
-
-/// The migration that drops the legacy run event log and narrows the `runs`
-/// row to its final shape, exposed so fixtures that install
-/// [`RUNS_MIGRATION_SQL`] can apply it next and get the production schema.
-pub const DROP_RUN_EVENTS_MIGRATION_SQL: &str =
-    include_str!("../sqlx-migrations/2026091803_drop_run_events.sql");
-
-/// The Ask Fabro session record migration (`run_session_records`).
-pub const RUN_SESSION_RECORDS_MIGRATION_SQL: &str =
-    include_str!("../sqlx-migrations/2026091101_run_session_records.sql");
-
-/// The Ask Fabro session events migration (`run_session_events`).
-pub const RUN_SESSION_EVENTS_MIGRATION_SQL: &str =
-    include_str!("../sqlx-migrations/2026091802_run_session_events.sql");
-
 /// The Petri run record migration (`petri_runs`, `petri_records`).
 pub const PETRI_RECORDS_MIGRATION_SQL: &str =
     include_str!("../sqlx-migrations/2026091701_petri_records.sql");
-
-/// The Petri projection migration (`platform_records`, `petri_projection`,
-/// `petri_stream`).
-pub const PETRI_PROJECTION_MIGRATION_SQL: &str =
-    include_str!("../sqlx-migrations/2026091801_petri_projection.sql");
 
 /// Fabro's SQLite database, open through both sqlx, which the stores still
 /// query, and sqly, which runs the schema migrations and takes over the

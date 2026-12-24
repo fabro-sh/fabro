@@ -55,6 +55,7 @@ chrono = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+sqly.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -62,6 +63,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
+fabro-db = { path = "../../foundation/fabro-db", features = ["test-support"] }
 fabro-github = { path = "../fabro-github", features = ["test-support"] }
 fabro-macros = { path = "../../foundation/fabro-macros" }
 fabro-petri = { path = ".", features = ["test-support"] }

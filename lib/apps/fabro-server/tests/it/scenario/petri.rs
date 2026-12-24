@@ -178,7 +178,7 @@ pub(super) async fn settled_state(
 /// How many items the run's projected stream holds.
 async fn petri_stream_len(state: &AppState, run_id: &str) -> usize {
     let id: RunId = run_id.parse().expect("the run id parses");
-    test_support::stored_stream(&state.test_petri_view_pool(), id)
+    test_support::stored_stream(&state.test_petri_views(), id)
         .await
         .expect("the stream reads")
         .len()
@@ -597,7 +597,7 @@ async fn a_human_gate_is_answered_through_the_questions_api() {
     );
     // Who answered is a platform record keyed on Petri's id, derived from
     // the adapter's `interview.completed` with the API caller as its actor.
-    let answered = PlatformRecordStore::new(state.test_petri_view_pool())
+    let answered = PlatformRecordStore::new(state.test_petri_views())
         .read_kind(
             &run_id.parse().expect("the run id parses"),
             PlatformRecordKind::InterviewAnswered,
