@@ -763,17 +763,18 @@ fn main() {
             "fabro_types::SandboxListResponse",
             &[],
         ),
-        // A sandbox's status is the sandbox driver's own type: the API reuses
-        // it and the types it carries rather than projecting them.
-        ("SandboxStatus", "sandbox_driver::SandboxStatus", &[]),
-        ("SandboxId", "sandbox_driver::SandboxId", &[]),
-        ("SandboxState", "sandbox_driver::SandboxState", &[]),
-        ("SandboxResources", "sandbox_driver::Resources", &[]),
-        ("SandboxNetworkPolicy", "sandbox_driver::NetworkPolicy", &[]),
-        ("SandboxKind", "sandbox_driver::SandboxKind", &[]),
+        // A sandbox's status is Fabro's projection of the sandbox driver's
+        // `Status`, in the shape the sandbox page reads.
+        ("SandboxStatus", "fabro_types::SandboxStatus", &[]),
+        (
+            "SandboxNetworkPolicy",
+            "fabro_types::SandboxNetworkPolicy",
+            &[],
+        ),
+        ("SandboxKind", "fabro_types::SandboxKind", &[]),
         (
             "SandboxWorkspaceOwnership",
-            "sandbox_driver::WorkspaceOwnership",
+            "fabro_types::SandboxWorkspaceOwnership",
             &[],
         ),
         ("SandboxService", "fabro_types::SandboxService", &[]),

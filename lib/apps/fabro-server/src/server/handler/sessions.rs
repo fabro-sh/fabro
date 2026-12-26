@@ -733,7 +733,8 @@ async fn build_agent(
         .map_err(|err| AskFabroBuildError::Agent(anyhow::Error::new(err)))?;
     let handle = sandbox_access::attach_running_run_sandbox(&access, sandbox_instance, run_id)
         .await
-        .map_err(AskFabroBuildError::SandboxUnavailable)?;
+        .map_err(AskFabroBuildError::SandboxUnavailable)?
+        .sandbox;
     let environment: Arc<dyn Environment> = Arc::new(
         SandboxEnvironment::attach(handle, &sandbox_instance.runtime.working_directory)
             .await
