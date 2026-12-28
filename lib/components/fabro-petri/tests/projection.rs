@@ -632,6 +632,13 @@ async fn deleting_a_projected_run_removes_its_summary_even_after_a_late_pass() {
 
     projector.project_run(id).await.unwrap();
     assert!(!summaries.contains(&id).await.unwrap());
+    assert!(
+        summaries
+            .load_petri_projection(&id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// Passes over one run never interleave: the startup pass and a signalled

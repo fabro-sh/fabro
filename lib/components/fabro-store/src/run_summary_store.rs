@@ -187,7 +187,8 @@ impl RunSummaryStore {
     }
 
     /// The stored projection of a run, as the run's projector last
-    /// committed it, or `None` when no view pass has run for it yet.
+    /// committed it, or `None` when no view pass has run for it yet, or a
+    /// pass found no `run.created` record, as one after a delete does.
     pub async fn load_petri_projection(
         &self,
         run_id: &RunId,
@@ -198,11 +199,12 @@ impl RunSummaryStore {
             .bind(run_id.to_string())
             .fetch_optional()
             .await?;
-        row.map(|row| {
-            let json: String = row.try_get("projection_json")?;
-            Ok(Arc::new(serde_json::from_str(&json)?))
-        })
-        .transpose()
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let json: String = row.try_get("projection_json")?;
+        let projection: Option<RunProjection> = serde_json::from_str(&json)?;
+        Ok(projection.map(Arc::new))
     }
 
     /// Write the `runs` row of a run from its projection, in the caller's
@@ -264,6 +266,16 @@ impl RunSummaryStore {
             .bind(diff.deletions)
             .bind(record.total_usd_micros)
             .bind(summary_json)
+            .execute()
+            .await?;
+        Ok(())
+    }
+
+    /// Delete the `runs` row of a run, in the caller's transaction.
+    pub async fn delete_petri_run_row(transaction: &mut Transaction, run_id: &RunId) -> Result<()> {
+        transaction
+            .query("DELETE FROM runs WHERE id = $1")
+            .bind(run_id.to_string())
             .execute()
             .await?;
         Ok(())

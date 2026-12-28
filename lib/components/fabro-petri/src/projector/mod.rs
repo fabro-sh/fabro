@@ -301,8 +301,10 @@ impl Projector {
         fabro_db::lock_scope(&mut views, LockScope::Run(&id)).await?;
         // A final pass can put the summary back if it is deleted before
         // taking the pass lock. Delete all the rows write_view commits here.
+        RunSummaryStore::delete_petri_run_row(&mut views, &run_id)
+            .await
+            .map_err(ProjectError::Store)?;
         for delete in [
-            "DELETE FROM runs WHERE id = $1",
             "DELETE FROM petri_stream WHERE run_id = $1",
             "DELETE FROM petri_projection WHERE run_id = $1",
             "DELETE FROM platform_records WHERE run_id = $1",
