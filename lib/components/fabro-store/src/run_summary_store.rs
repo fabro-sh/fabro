@@ -46,8 +46,9 @@ ON CONFLICT(id) DO UPDATE SET
     summary_json = excluded.summary_json
 ";
 
-const SELECT_RUN_SUMMARIES_SQL: &str = r"
-SELECT runs.id, runs.summary_json,
+/// What a run summary is decoded from, after `SELECT `.
+const RUN_SUMMARIES_SQL: &str = r"
+       runs.id, runs.summary_json,
        (SELECT COUNT(*) FROM runs AS child WHERE child.parent_id = runs.id) AS children_count
 FROM runs";
 
@@ -282,7 +283,8 @@ impl RunSummaryStore {
     pub async fn get(&self, run_id: &RunId, now: DateTime<Utc>) -> Result<Option<Run>> {
         let row = self
             .db
-            .query(SELECT_RUN_SUMMARIES_SQL)
+            .query("SELECT ")
+            .push(RUN_SUMMARIES_SQL)
             .push(" WHERE runs.id = ")
             .push_bind(run_id.to_string())
             .fetch_optional()
@@ -294,7 +296,7 @@ impl RunSummaryStore {
     /// pagination semantics.
     pub async fn list_all(&self, now: DateTime<Utc>) -> Result<Vec<Run>> {
         let rows = push_order(
-            self.db.query(SELECT_RUN_SUMMARIES_SQL),
+            self.db.query("SELECT ").push(RUN_SUMMARIES_SQL),
             RunSummarySort::CreatedAt,
             RunSummarySortDirection::Desc,
             now,
@@ -315,7 +317,8 @@ impl RunSummaryStore {
         }
         let query = self
             .db
-            .query(SELECT_RUN_SUMMARIES_SQL)
+            .query("SELECT ")
+            .push(RUN_SUMMARIES_SQL)
             .push(" WHERE status IN (");
         let rows = push_order(
             push_statuses(query, statuses).push(")"),
@@ -417,29 +420,39 @@ impl RunSummaryStore {
         query: &RunSummaryListQuery,
         now: DateTime<Utc>,
     ) -> Result<RunSummaryPage> {
-        // Two reads, so a run stored between them can leave the total one
-        // behind the page; the next poll of the list corrects it.
-        let total: i64 = push_filters(self.db.query("SELECT COUNT(*) AS total FROM runs"), query)
-            .fetch_one()
-            .await?
-            .try_get("total")?;
+        // One statement, so the total counts the runs the page was cut from.
+        let counted = push_filters(self.db.query("SELECT (SELECT COUNT(*) FROM runs"), query)
+            .push(") AS total, ")
+            .push(RUN_SUMMARIES_SQL);
+        let rows = push_order(
+            push_filters(counted, query),
+            query.sort,
+            query.direction,
+            now,
+        )
+        .push(" LIMIT ")
+        .push_bind(i64::from(query.limit))
+        .push(" OFFSET ")
+        .push_bind(i64::from(query.offset))
+        .fetch_all()
+        .await?;
 
-        let filtered = push_filters(self.db.query(SELECT_RUN_SUMMARIES_SQL), query);
-        let rows = push_order(filtered, query.sort, query.direction, now)
-            .push(" LIMIT ")
-            .push_bind(i64::from(query.limit))
-            .push(" OFFSET ")
-            .push_bind(i64::from(query.offset))
-            .fetch_all()
-            .await?;
-
+        let total: i64 = match rows.first() {
+            Some(row) => row.try_get("total")?,
+            None if query.offset == 0 => 0,
+            // A page past the end has no row to carry the total.
+            None => push_filters(self.db.query("SELECT COUNT(*) AS total FROM runs"), query)
+                .fetch_one()
+                .await?
+                .try_get("total")?,
+        };
         let data = decode_run_rows(&rows, now)?;
         let total = u64::try_from(total).expect("COUNT(*) is non-negative");
         let consumed = u64::from(query.offset).saturating_add(data.len() as u64);
         Ok(RunSummaryPage {
+            has_more: !data.is_empty() && consumed < total,
             data,
             total,
-            has_more: consumed < total,
         })
     }
 }
@@ -702,6 +715,7 @@ mod tests {
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
+    use tokio::task::JoinSet;
     use ulid::Ulid;
 
     use super::{
@@ -883,6 +897,61 @@ mod tests {
             .unwrap();
         assert_eq!(archived.data.len(), 1);
         assert_eq!(archived.data[0].id, archived_id);
+    }
+
+    #[tokio::test]
+    async fn a_page_past_the_end_carries_the_total() {
+        let (_db, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        let id = run_id(created_at.timestamp_millis().cast_unsigned(), 1);
+        write(&store, &projection(id, "only", created_at)).await;
+        let past = RunSummaryListQuery {
+            offset: 5,
+            ..RunSummaryListQuery::default()
+        };
+        let page = store.list(&past, created_at).await.unwrap();
+        assert_eq!((page.data.len(), page.total, page.has_more), (0, 1, false));
+    }
+
+    /// The default list hides an archived run, so each page read while the
+    /// one run is archived and unarchived holds it and counts it, or neither.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_page_and_its_total_agree_while_runs_change() {
+        let (_db, store) = store().await;
+        let created_at = dt("2026-07-11T12:00:00Z");
+        let id = run_id(created_at.timestamp_millis().cast_unsigned(), 1);
+        write(&store, &projection(id, "toggled", created_at)).await;
+
+        let toggling = store.clone();
+        let writer = tokio::spawn(async move {
+            for archived_at in [Some(1_i64), None].into_iter().cycle().take(200) {
+                toggling
+                    .db
+                    .query("UPDATE runs SET archived_at_ms = $1")
+                    .bind(archived_at)
+                    .execute()
+                    .await
+                    .unwrap();
+            }
+        });
+        let mut readers = JoinSet::new();
+        for _ in 0..4 {
+            let store = store.clone();
+            readers.spawn(async move {
+                for _ in 0..100 {
+                    let page = store
+                        .list(&RunSummaryListQuery::default(), created_at)
+                        .await
+                        .unwrap();
+                    assert_eq!(page.data.len() as u64, page.total);
+                    assert!(!page.has_more);
+                }
+            });
+        }
+        while let Some(reader) = readers.join_next().await {
+            reader.unwrap();
+        }
+        writer.await.unwrap();
     }
 
     /// Every sort in both directions, over rows whose text differs only in
