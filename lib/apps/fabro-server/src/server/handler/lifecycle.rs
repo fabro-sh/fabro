@@ -101,6 +101,12 @@ pub(in crate::server) async fn queue_run_start(
     let run_state = run_records::require_projection(state, id).await?;
 
     if resume {
+        if run_state.status.is_terminal() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("cannot resume run: status is {}", run_state.status),
+            ));
+        }
         if run_state.current_checkpoint().is_none() {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

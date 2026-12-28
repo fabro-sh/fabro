@@ -94,9 +94,11 @@ fn spawn_shutdown_orchestrator(
     shutdown: CancellationToken,
     state: Arc<AppState>,
 ) -> JoinHandle<()> {
-    let signal = async {
+    let stopping = Arc::clone(&state);
+    let signal = async move {
         shutdown_signal().await;
         set_server_title(ServerTitlePhase::Stopping, None);
+        stopping.begin_shutdown().await;
     };
     let cleanup = async move {
         if let Err(err) = shutdown_active_workers(&state).await {

@@ -1019,13 +1019,22 @@ async fn a_control_the_worker_never_answers_is_pending() {
     server.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_paused_before_a_crash_resumes_paused() {
+    restart_paused_run(|server, worker| super::petri::crash(server, worker, None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_paused_before_graceful_shutdown_resumes_paused() {
+    restart_paused_run(|server, _| server.stop()).await;
+}
+
 /// A run paused with its next stage held at admission, whose server and
 /// worker then die, resumes paused: the resumed worker reports the pause
 /// again, admits nothing until the unpause, then finishes the run. (A
 /// stage that was mid-flight at the crash is re-dispatched on resume
 /// without a new admission: a pause holds admission, never running work.)
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_paused_before_a_crash_resumes_paused() {
+async fn restart_paused_run(stop: impl FnOnce(&mut RunningServer, u32)) {
     let context = test_context!();
     let mut server = RunningServer::start().await;
     let gate = context.temp_dir.join("a.gate");
@@ -1044,16 +1053,13 @@ async fn a_run_paused_before_a_crash_resumes_paused() {
     wait_for_stream_count(&server, &run_id, "step.finished", 2).await;
     tokio::time::sleep(HOLD).await;
     assert!(!marker.exists(), "b started while the run was paused");
-    eprintln!("run {run_id} is paused with b held at admission; crashing");
+    eprintln!("run {run_id} is paused with b held at admission; stopping server");
 
-    server.kill();
-    fabro_proc::sigkill_process_group(worker);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while fabro_proc::process_running(worker) {
-        assert!(Instant::now() < deadline, "the worker did not die");
-        std::thread::sleep(POLL);
-    }
-
+    stop(&mut server, worker);
+    assert!(
+        !fabro_proc::process_running(worker),
+        "the worker survived shutdown"
+    );
     server.launch().await;
     eprintln!("server restarted");
     let resumed = wait_for_worker(&run_id);
