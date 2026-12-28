@@ -55,11 +55,4 @@ impl Database {
     pub fn set_platform_record_hook(&self, hook: PlatformRecordHook) {
         self.run_summary_store.set_platform_record_hook(hook);
     }
-
-    /// Forget the run's row. Its Petri records, platform records and view
-    /// are the projector's to delete; its blobs are content-addressed and
-    /// shared.
-    pub async fn delete_run(&self, run_id: &RunId) -> Result<()> {
-        self.run_summary_store.delete_canonical(run_id).await
-    }
 }

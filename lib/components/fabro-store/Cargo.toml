@@ -12,7 +12,7 @@ doctest = false
 workspace = true
 
 [features]
-test-support = []
+test-support = ["fabro-db/test-support"]
 
 [dependencies]
 fabro-db = { path = "../../foundation/fabro-db" }

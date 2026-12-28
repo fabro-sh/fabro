@@ -26,14 +26,14 @@
 
 use std::sync::Arc;
 
+use fabro_db::LockScope;
 use fabro_types::{
     ArtifactSource, BlobHash, DiffSummary, GitIdentity, PairId, PairTarget, Principal,
     PullRequestCreationId, PullRequestLink, RunControlAction, RunId, RunNoticeLevel, RunSpec,
     RunStatus,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
-use sqlx::{Row as _, SqlitePool};
+use sqly::{Database, Row};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::{Error, Result};
@@ -618,7 +618,7 @@ pub struct StoredPlatformRecord {
 /// The `platform_records` table.
 #[derive(Clone)]
 pub struct PlatformRecordStore {
-    pool: SqlitePool,
+    db: Database,
 }
 
 impl std::fmt::Debug for PlatformRecordStore {
@@ -629,63 +629,52 @@ impl std::fmt::Debug for PlatformRecordStore {
 }
 
 const SELECT_AFTER_SQL: &str = "SELECT seq, recorded_at, record_json, execution, firing FROM \
-                                platform_records WHERE run_id = ? AND seq > ? ORDER BY seq";
+                                platform_records WHERE run_id = $1 AND seq > $2 ORDER BY seq";
 const SELECT_KIND_SQL: &str = "SELECT seq, recorded_at, record_json, execution, firing FROM \
-                               platform_records WHERE run_id = ? AND kind = ? ORDER BY seq";
+                               platform_records WHERE run_id = $1 AND kind = $2 ORDER BY seq";
+/// Appends at the run's next seq. The caller holds the run's lock, so no
+/// other append reads the same head.
+const APPEND_SQL: &str = r"
+INSERT INTO platform_records (run_id, seq, recorded_at, kind, record_json, execution, firing)
+SELECT $1, COALESCE(MAX(seq), 0) + 1, $2, $3, $4, $5, $6
+FROM platform_records WHERE run_id = $1
+RETURNING seq
+";
 
 impl PlatformRecordStore {
     #[must_use]
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(db: Database) -> Self {
+        Self { db }
     }
 
-    /// Store a record at the run's next seq, in a transaction of its own.
+    /// Store a record at the run's next seq.
     pub async fn append(
         &self,
         run_id: &RunId,
         record: &PlatformRecord,
         position: Option<StagePosition>,
     ) -> Result<StoredPlatformRecord> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let stored =
-            Self::append_on_connection(&mut transaction, run_id, now_ms(), record, position)
-                .await?;
-        transaction.commit().await?;
-        Ok(stored)
-    }
-
-    /// Store a record at the run's next seq on a connection the caller
-    /// holds a transaction on.
-    pub async fn append_on_connection(
-        connection: &mut SqliteConnection,
-        run_id: &RunId,
-        recorded_at: u64,
-        record: &PlatformRecord,
-        position: Option<StagePosition>,
-    ) -> Result<StoredPlatformRecord> {
-        let head: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(seq), 0) FROM platform_records WHERE run_id = ?",
-        )
-        .bind(run_id.to_string())
-        .fetch_one(&mut *connection)
-        .await?;
-        let seq = u64::try_from(head).unwrap_or(0).saturating_add(1);
+        // JSON escapes a NUL character, the run ID is generated and the kind
+        // is fixed, so this write holds no NUL to reject.
         let record_json = serde_json::to_string(record)?;
-        sqlx::query(
-            "INSERT INTO platform_records (run_id, seq, recorded_at, kind, record_json, \
-             execution, firing) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(run_id.to_string())
-        .bind(column(seq))
-        .bind(column(recorded_at))
-        .bind(record.kind().to_string())
-        .bind(record_json)
-        .bind(position.map(|position| column(position.execution)))
-        .bind(position.map(|position| column(position.firing)))
-        .execute(&mut *connection)
-        .await?;
+        let run_key = run_id.to_string();
+        let mut transaction = self.db.begin_write().await?;
+        fabro_db::lock_scope(&mut transaction, LockScope::Run(&run_key)).await?;
+        let recorded_at = now_ms();
+        let seq = transaction
+            .query(APPEND_SQL)
+            .bind(run_key)
+            .bind(column(recorded_at))
+            .bind(record.kind().to_string())
+            .bind(record_json)
+            .bind(position.map(|position| column(position.execution)))
+            .bind(position.map(|position| column(position.firing)))
+            .fetch_one()
+            .await?
+            .try_get("seq")?;
+        transaction.commit().await?;
         Ok(StoredPlatformRecord {
-            seq,
+            seq: stored_number("seq", seq)?,
             recorded_at,
             record: record.clone(),
             position,
@@ -699,10 +688,12 @@ impl PlatformRecordStore {
 
     /// The run's records past `seq`, in seq order.
     pub async fn read_after(&self, run_id: &RunId, seq: u64) -> Result<Vec<StoredPlatformRecord>> {
-        let rows = sqlx::query(SELECT_AFTER_SQL)
+        let rows = self
+            .db
+            .query(SELECT_AFTER_SQL)
             .bind(run_id.to_string())
             .bind(column(seq))
-            .fetch_all(&self.pool)
+            .fetch_all()
             .await?;
         rows.iter().map(decode_row).collect()
     }
@@ -713,26 +704,30 @@ impl PlatformRecordStore {
         run_id: &RunId,
         kind: PlatformRecordKind,
     ) -> Result<Vec<StoredPlatformRecord>> {
-        let rows = sqlx::query(SELECT_KIND_SQL)
+        let rows = self
+            .db
+            .query(SELECT_KIND_SQL)
             .bind(run_id.to_string())
             .bind(kind.to_string())
-            .fetch_all(&self.pool)
+            .fetch_all()
             .await?;
         rows.iter().map(decode_row).collect()
     }
 
     /// The last seq stored for the run, or `None` when it has none.
     pub async fn head(&self, run_id: &RunId) -> Result<Option<u64>> {
-        let head: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(seq) FROM platform_records WHERE run_id = ?")
-                .bind(run_id.to_string())
-                .fetch_one(&self.pool)
-                .await?;
+        let head: Option<i64> = self
+            .db
+            .query("SELECT MAX(seq) AS head FROM platform_records WHERE run_id = $1")
+            .bind(run_id.to_string())
+            .fetch_one()
+            .await?
+            .try_get("head")?;
         Ok(head.and_then(|head| u64::try_from(head).ok()))
     }
 }
 
-fn decode_row(row: &SqliteRow) -> Result<StoredPlatformRecord> {
+fn decode_row(row: &Row) -> Result<StoredPlatformRecord> {
     let seq: i64 = row.try_get("seq")?;
     let recorded_at: i64 = row.try_get("recorded_at")?;
     let record_json: String = row.try_get("record_json")?;
@@ -747,18 +742,18 @@ fn decode_row(row: &SqliteRow) -> Result<StoredPlatformRecord> {
         _ => None,
     };
     Ok(StoredPlatformRecord {
-        seq: u64::try_from(seq).map_err(|_| Error::InvalidStoredTimestamp {
-            record: "platform record",
-            field:  "seq",
-            value:  seq,
-        })?,
-        recorded_at: u64::try_from(recorded_at).map_err(|_| Error::InvalidStoredTimestamp {
-            record: "platform record",
-            field:  "recorded_at",
-            value:  recorded_at,
-        })?,
+        seq: stored_number("seq", seq)?,
+        recorded_at: stored_number("recorded_at", recorded_at)?,
         record,
         position,
+    })
+}
+
+fn stored_number(field: &'static str, value: i64) -> Result<u64> {
+    u64::try_from(value).map_err(|_| Error::InvalidStoredTimestamp {
+        record: "platform record",
+        field,
+        value,
     })
 }
 
@@ -774,20 +769,21 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use fabro_db::test_support::TestDatabase;
     use fabro_types::{RunStatus, fixtures, test_support as types_support};
     use serde_json::json;
+    use tokio::task::JoinSet;
 
     use super::*;
-    use crate::test_support;
 
     fn json(records: &[StoredPlatformRecord]) -> serde_json::Value {
         serde_json::to_value(records).expect("stored records serialize")
     }
 
-    fn store() -> PlatformRecordStore {
-        PlatformRecordStore::new(test_support::in_memory_pool_with(&[
-            fabro_db::PETRI_PROJECTION_MIGRATION_SQL,
-        ]))
+    async fn store() -> (TestDatabase, PlatformRecordStore) {
+        let db = TestDatabase::new().await;
+        let store = PlatformRecordStore::new((*db).clone());
+        (db, store)
     }
 
     #[test]
@@ -1000,7 +996,7 @@ mod tests {
 
     #[tokio::test]
     async fn records_get_seqs_per_run_and_read_back_in_order() {
-        let store = store();
+        let (_db, store) = store().await;
         let run = fixtures::RUN_1;
         let other = fixtures::RUN_2;
         let first = store
@@ -1047,5 +1043,39 @@ mod tests {
                 .expect("an empty head reads"),
             None
         );
+    }
+
+    /// Concurrent appends to one run each get the next seq. Without the
+    /// run's lock, PostgreSQL writers read the same head and all but one
+    /// fail on the duplicate key.
+    #[tokio::test]
+    async fn concurrent_appends_to_one_run_get_distinct_seqs() {
+        const WRITERS: u64 = 4;
+        const APPENDS: u64 = 25;
+        let (_db, store) = store().await;
+        let run = fixtures::RUN_1;
+
+        let mut tasks = JoinSet::new();
+        for _ in 0..WRITERS {
+            let store = store.clone();
+            tasks.spawn(async move {
+                let record = sample(PlatformRecordKind::Checkpoint);
+                for _ in 0..APPENDS {
+                    store.append(&run, &record, None).await.unwrap();
+                }
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+
+        let seqs: Vec<u64> = store
+            .read(&run)
+            .await
+            .unwrap()
+            .iter()
+            .map(|record| record.seq)
+            .collect();
+        assert_eq!(seqs, (1..=WRITERS * APPENDS).collect::<Vec<_>>());
     }
 }
