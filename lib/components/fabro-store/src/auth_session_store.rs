@@ -190,14 +190,21 @@ INSERT INTO auth_sessions (
 
     /// Spend `presented_hash` and issue `new_token_hash` in its place.
     ///
-    /// The transaction first locks the presented token's row: SQLite's write
-    /// transaction already holds the database's write lock, and PostgreSQL
-    /// locks the row. A concurrent caller presenting the same token waits for
-    /// this transaction, then observes `used_at_ms` already set and revokes
-    /// the session before returning [`RotateOutcome::ReplayedAndRevoked`],
-    /// with no application mutex involved. Locking the token before anything
-    /// else also keeps two PostgreSQL callers from deadlocking, one holding
-    /// the token and the other the session, when both revoke.
+    /// The transaction resolves `presented_hash` to its session with an
+    /// unlocked read, then locks the owning `auth_sessions` row before writing
+    /// to either table: SQLite's write transaction already holds the database's
+    /// write lock, and PostgreSQL takes `FOR UPDATE` on the session row. Every
+    /// concurrent rotation, replay revocation, and session deletion
+    /// (`delete_session`, `delete_active_session_for_identity`) for the same
+    /// session therefore acquires the session row before touching
+    /// `refresh_tokens` directly or via `ON DELETE CASCADE`, instead of taking
+    /// token and session rows in opposite orders.
+    ///
+    /// A concurrent caller presenting the same token waits on the session lock,
+    /// then observes `used_at_ms` already set and revokes the session before
+    /// returning [`RotateOutcome::ReplayedAndRevoked`], with no application
+    /// mutex involved. A concurrent replay of an earlier spent token waits on
+    /// the same session lock and still revokes the session.
     pub async fn rotate(
         &self,
         presented_hash: &[u8; 32],
@@ -209,8 +216,20 @@ INSERT INTO auth_sessions (
         fabro_db::reject_nul("user_agent", user_agent)?;
         let now_ms = now.timestamp_millis();
         let mut tx = self.db.begin_write().await?;
-        let token = Lock::row("refresh_tokens").key("token_hash", presented_hash.as_slice());
-        if !tx.lock(token).await? {
+        let Some(session_id_raw) = tx
+            .query("SELECT session_id FROM refresh_tokens WHERE token_hash = $1")
+            .bind(presented_hash.as_slice())
+            .fetch_optional()
+            .await?
+            .map(|row| row.try_get::<String>("session_id"))
+            .transpose()?
+        else {
+            tx.rollback().await?;
+            return Ok(RotateOutcome::NotFound);
+        };
+        let session_lock = Lock::row("auth_sessions").key("id", session_id_raw.as_str());
+        if !tx.lock(session_lock).await? {
+            tx.rollback().await?;
             return Ok(RotateOutcome::NotFound);
         }
 
@@ -251,8 +270,8 @@ RETURNING session_id
                         RotateOutcome::Expired
                     } else if used_at_ms.is_some() {
                         let session = tx
-                            .query(SELECT_SESSION_BY_TOKEN_SQL)
-                            .bind(presented_hash.as_slice())
+                            .query(SELECT_SESSION_BY_ID_SQL)
+                            .bind(&session_id_raw)
                             .fetch_optional()
                             .await?
                             .as_ref()
@@ -274,7 +293,11 @@ RETURNING session_id
                     }
                 }
             };
-            tx.commit().await?;
+            if matches!(outcome, RotateOutcome::ReplayedAndRevoked(_)) {
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
             return Ok(outcome);
         };
 
@@ -426,12 +449,14 @@ fn parse_uuid(value: &str) -> Result<Uuid> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use chrono::{Duration, Utc};
     use fabro_db::test_support::TestDatabase;
     use fabro_types::IdpIdentity;
     use sqly::Sql;
+    use tokio::sync::Barrier;
     use tokio::task::JoinSet;
     use uuid::Uuid;
 
@@ -442,6 +467,34 @@ mod tests {
         let db = TestDatabase::new().await;
         let store = AuthSessionStore::new((*db).clone());
         (db, store)
+    }
+
+    #[expect(
+        dead_code,
+        reason = "kept alive to retain the test database or directory"
+    )]
+    enum ConcurrentFixture {
+        Postgres(TestDatabase),
+        SqliteFile(tempfile::TempDir),
+    }
+
+    /// A store backed by a multi-connection pool on either database:
+    /// PostgreSQL when `FABRO_TEST_DATABASE_URL` is set, otherwise a WAL
+    /// SQLite file database (the in-memory SQLite fixture has one connection
+    /// and would serialize writers in the pool rather than in SQLite).
+    async fn concurrent_store() -> (ConcurrentFixture, AuthSessionStore) {
+        if let Some(db) = TestDatabase::postgres().await {
+            let store = AuthSessionStore::new((*db).clone());
+            (ConcurrentFixture::Postgres(db), store)
+        } else {
+            let dir = tempfile::tempdir().unwrap();
+            let database = fabro_db::Database::connect(dir.path().join("fabro.sqlite3"))
+                .await
+                .unwrap();
+            database.migrate().await.unwrap();
+            let store = AuthSessionStore::new(database.sqly().clone());
+            (ConcurrentFixture::SqliteFile(dir), store)
+        }
     }
 
     fn identity(subject: &str) -> IdpIdentity {
@@ -899,17 +952,20 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
         assert_eq!(store.gc_expired(now).await.unwrap(), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_rotation_lets_exactly_one_caller_win() {
-        let (_db, store) = store().await;
+        let (_fixture, store) = concurrent_store().await;
         let store = Arc::new(store);
         let now = Utc::now();
         open_session(&store, "12345", [0_u8; 32], Duration::days(30)).await;
 
+        let barrier = Arc::new(Barrier::new(8));
         let mut tasks = JoinSet::new();
         for index in 1..=8_u8 {
             let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
             tasks.spawn(async move {
+                barrier.wait().await;
                 store
                     .rotate(
                         &[0_u8; 32],
@@ -934,10 +990,10 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
                 other @ RotateOutcome::Expired => panic!("unexpected outcome {other:?}"),
             }
         }
-        // The lock on the presented token serialises the callers (SQLite's
+        // The lock on the owning session serialises the callers (SQLite's
         // write lock, or PostgreSQL's row lock), so the losers cannot race past
         // replay detection. The first loser revokes the session, and later
-        // callers then find no token rows.
+        // callers then find no session or token rows.
         assert_eq!(rotated, 1);
         assert_eq!(replayed_and_revoked, 1);
         assert_eq!(not_found, 6);
@@ -993,5 +1049,280 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
             .await
             .unwrap();
         assert!(matches!(outcome, RotateOutcome::Rotated(_)), "{outcome:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_replay_of_spent_token_and_rotation_of_live_token_do_not_deadlock() {
+        let (_fixture, store) = concurrent_store().await;
+        let store = Arc::new(store);
+        let now = Utc::now();
+
+        for round in 0..60_u32 {
+            let mut spent_hash = [0_u8; 32];
+            spent_hash[0] = 1;
+            spent_hash[1..5].copy_from_slice(&round.to_be_bytes());
+            let mut live_hash = [0_u8; 32];
+            live_hash[0] = 2;
+            live_hash[1..5].copy_from_slice(&round.to_be_bytes());
+            let mut next_hash = [0_u8; 32];
+            next_hash[0] = 3;
+            next_hash[1..5].copy_from_slice(&round.to_be_bytes());
+            let mut replay_next_hash = [0_u8; 32];
+            replay_next_hash[0] = 4;
+            replay_next_hash[1..5].copy_from_slice(&round.to_be_bytes());
+
+            open_session(&store, "12345", spent_hash, Duration::days(30)).await;
+            let initial = store
+                .rotate(&spent_hash, &live_hash, now + Duration::days(30), "ua", now)
+                .await
+                .unwrap();
+            assert!(matches!(initial, RotateOutcome::Rotated(_)));
+
+            let barrier = Arc::new(Barrier::new(2));
+            let s1 = Arc::clone(&store);
+            let b1 = Arc::clone(&barrier);
+            let replay_task = tokio::spawn(async move {
+                b1.wait().await;
+                s1.rotate(
+                    &spent_hash,
+                    &replay_next_hash,
+                    now + Duration::days(30),
+                    "ua",
+                    now,
+                )
+                .await
+            });
+            let s2 = Arc::clone(&store);
+            let b2 = Arc::clone(&barrier);
+            let rotate_task = tokio::spawn(async move {
+                b2.wait().await;
+                s2.rotate(&live_hash, &next_hash, now + Duration::days(30), "ua", now)
+                    .await
+            });
+
+            let replay_res = replay_task.await.unwrap().expect("replay must not fail");
+            let rotate_res = rotate_task.await.unwrap().expect("rotate must not fail");
+            assert!(
+                matches!(replay_res, RotateOutcome::ReplayedAndRevoked(_)),
+                "round {round}: replay must revoke the session, got {replay_res:?} (live rotate got {rotate_res:?})"
+            );
+            assert!(
+                matches!(
+                    rotate_res,
+                    RotateOutcome::Rotated(_) | RotateOutcome::NotFound
+                ),
+                "round {round}: unexpected live rotate outcome {rotate_res:?}"
+            );
+            for hash in [spent_hash, live_hash, next_hash] {
+                assert!(
+                    store
+                        .find_session_by_token_hash(&hash)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "round {round}: session must be revoked after replay"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_delete_session_and_rotation_do_not_deadlock() {
+        let (_fixture, store) = concurrent_store().await;
+        let store = Arc::new(store);
+        let now = Utc::now();
+
+        for round in 0..40_u32 {
+            let mut live_hash = [0_u8; 32];
+            live_hash[0] = 5;
+            live_hash[1..5].copy_from_slice(&round.to_be_bytes());
+            let mut next_hash = [0_u8; 32];
+            next_hash[0] = 6;
+            next_hash[1..5].copy_from_slice(&round.to_be_bytes());
+
+            let session_id = open_session(&store, "12345", live_hash, Duration::days(30)).await;
+            let barrier = Arc::new(Barrier::new(2));
+
+            let s1 = Arc::clone(&store);
+            let b1 = Arc::clone(&barrier);
+            let delete_task = tokio::spawn(async move {
+                b1.wait().await;
+                s1.delete_session(session_id).await
+            });
+            let s2 = Arc::clone(&store);
+            let b2 = Arc::clone(&barrier);
+            let rotate_task = tokio::spawn(async move {
+                b2.wait().await;
+                s2.rotate(&live_hash, &next_hash, now + Duration::days(30), "ua", now)
+                    .await
+            });
+
+            delete_task
+                .await
+                .unwrap()
+                .expect("delete_session must not fail");
+            let rotate_res = rotate_task.await.unwrap().expect("rotate must not fail");
+            assert!(
+                matches!(
+                    rotate_res,
+                    RotateOutcome::Rotated(_) | RotateOutcome::NotFound
+                ),
+                "round {round}: unexpected rotate outcome {rotate_res:?}"
+            );
+            for hash in [live_hash, next_hash] {
+                assert!(
+                    store
+                        .find_session_by_token_hash(&hash)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "round {round}: session must be deleted"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_delete_active_session_for_identity_and_rotation_do_not_deadlock() {
+        let (_fixture, store) = concurrent_store().await;
+        let store = Arc::new(store);
+        let now = Utc::now();
+
+        for round in 0..40_u32 {
+            let mut live_hash = [0_u8; 32];
+            live_hash[0] = 7;
+            live_hash[1..5].copy_from_slice(&round.to_be_bytes());
+            let mut next_hash = [0_u8; 32];
+            next_hash[0] = 8;
+            next_hash[1..5].copy_from_slice(&round.to_be_bytes());
+
+            let session_id = open_session(&store, "12345", live_hash, Duration::days(30)).await;
+            let barrier = Arc::new(Barrier::new(2));
+
+            let s1 = Arc::clone(&store);
+            let b1 = Arc::clone(&barrier);
+            let delete_task = tokio::spawn(async move {
+                b1.wait().await;
+                s1.delete_active_session_for_identity(&identity("12345"), session_id, now)
+                    .await
+            });
+            let s2 = Arc::clone(&store);
+            let b2 = Arc::clone(&barrier);
+            let rotate_task = tokio::spawn(async move {
+                b2.wait().await;
+                s2.rotate(&live_hash, &next_hash, now + Duration::days(30), "ua", now)
+                    .await
+            });
+
+            let deleted = delete_task
+                .await
+                .unwrap()
+                .expect("delete_active_session_for_identity must not fail");
+            assert_eq!(deleted, 1, "round {round}: live session must be deleted");
+            let rotate_res = rotate_task.await.unwrap().expect("rotate must not fail");
+            assert!(
+                matches!(
+                    rotate_res,
+                    RotateOutcome::Rotated(_) | RotateOutcome::NotFound
+                ),
+                "round {round}: unexpected rotate outcome {rotate_res:?}"
+            );
+            for hash in [live_hash, next_hash] {
+                assert!(
+                    store
+                        .find_session_by_token_hash(&hash)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "round {round}: session must be deleted"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rotate_missing_token_keeps_pooled_connection_alive() {
+        let (db, store) = store().await;
+        let now = Utc::now();
+
+        if db.is_postgres() {
+            // Fill the default 5-connection pool so every slot's backend PID is
+            // known; then any connection closed on drop must be replaced by a
+            // new backend with a different PID.
+            async fn pool_pids(db: &sqly::Database) -> BTreeSet<i32> {
+                let mut txs = Vec::with_capacity(5);
+                let mut pids = BTreeSet::new();
+                for _ in 0..5 {
+                    let mut tx = db.begin_write().await.unwrap();
+                    let pid: i32 = tx
+                        .query("SELECT pg_backend_pid() AS pid")
+                        .fetch_one()
+                        .await
+                        .unwrap()
+                        .try_get("pid")
+                        .unwrap();
+                    pids.insert(pid);
+                    txs.push(tx);
+                }
+                for tx in txs {
+                    tx.rollback().await.unwrap();
+                }
+                pids
+            }
+
+            let pids_before = pool_pids(&db).await;
+            assert_eq!(pids_before.len(), 5);
+
+            let outcome = store
+                .rotate(
+                    &[9_u8; 32],
+                    &[8_u8; 32],
+                    now + Duration::days(30),
+                    "ua",
+                    now,
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, RotateOutcome::NotFound);
+
+            let pids_after = pool_pids(&db).await;
+            assert_eq!(
+                pids_before, pids_after,
+                "rotating an unknown token must return the pooled connection instead of closing it"
+            );
+        } else {
+            // In-memory SQLite has a 1-connection pool. A TEMP table lives only
+            // for the lifetime of that connection.
+            db.query("CREATE TEMP TABLE conn_marker (id INTEGER)")
+                .execute()
+                .await
+                .unwrap();
+
+            let outcome = store
+                .rotate(
+                    &[9_u8; 32],
+                    &[8_u8; 32],
+                    now + Duration::days(30),
+                    "ua",
+                    now,
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, RotateOutcome::NotFound);
+
+            let marker_exists: i64 = db
+                .query(
+                    "SELECT COUNT(*) AS count FROM sqlite_temp_master WHERE name = 'conn_marker'",
+                )
+                .fetch_one()
+                .await
+                .unwrap()
+                .try_get("count")
+                .unwrap();
+            assert_eq!(
+                marker_exists, 1,
+                "rotating an unknown token must return the SQLite connection to the pool instead of closing it"
+            );
+        }
     }
 }
