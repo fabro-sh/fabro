@@ -39,7 +39,8 @@ pub(crate) fn stream_rows(
                 }
             }
             Item::Platform(record) => {
-                positions.platform_seq = record.seq;
+                // Firing order can rearrange the consumed platform prefix.
+                positions.platform_seq = positions.platform_seq.max(record.seq);
                 StreamRow {
                     stream_seq: *stream_seq,
                     item_kind:  "platform",
