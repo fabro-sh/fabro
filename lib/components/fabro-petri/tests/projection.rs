@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fabro_db::DbPool;
 use fabro_db::test_support::TestDatabase;
+use fabro_db::{DbPool, LockScope};
 use fabro_interview::ControlInterviewer;
 use fabro_petri::blobs::{Blobs, RunBlobs};
 use fabro_petri::check::Launch;
@@ -31,7 +31,7 @@ use fabro_store::platform_records::{
     CheckpointRecord, PlatformRecord, PlatformRecordStore, RunCreatedRecord, RunDiffRecord,
     RunLifecycleKind, RunLifecycleRecord,
 };
-use fabro_store::{BlobStore, test_support};
+use fabro_store::{BlobStore, RunSummaryStore, test_support};
 use fabro_types::{
     BlobHash, PetriAdmission, PetriGraphRef, RunId, RunStatus, StageHandler, StageId, StageState,
     test_support as types_support,
@@ -604,6 +604,34 @@ async fn the_startup_pass_catches_up_a_view_nobody_signalled() {
         .await
         .expect("a second startup pass");
     assert_eq!((again.runs, again.projected), (1, 0), "nothing left to do");
+}
+
+#[tokio::test]
+async fn deleting_a_projected_run_removes_its_summary_even_after_a_late_pass() {
+    let db = Db::new().await;
+    let projector = db.projector();
+    let summaries = RunSummaryStore::new((**db.views).clone());
+    let id = RunId::new();
+    create_run(&db, id, "delete me").await;
+    projector.project_run(id).await.unwrap();
+    assert!(summaries.contains(&id).await.unwrap());
+
+    let mut writer = db.views.begin_write().await.unwrap();
+    fabro_db::lock_scope(&mut writer, LockScope::Run(&id.to_string()))
+        .await
+        .unwrap();
+    let delete = projector.delete_run(id);
+    tokio::pin!(delete);
+    assert!(
+        time::timeout(Duration::from_millis(25), &mut delete)
+            .await
+            .is_err()
+    );
+    writer.commit().await.unwrap();
+    delete.await.unwrap();
+
+    projector.project_run(id).await.unwrap();
+    assert!(!summaries.contains(&id).await.unwrap());
 }
 
 /// Passes over one run never interleave: the startup pass and a signalled

@@ -287,9 +287,9 @@ impl Projector {
     }
 
     /// Delete everything the store and the view tables hold for the run:
-    /// its Petri records and lease, its platform records, its projection
-    /// and its stream. The caller has ended the run's worker, so no writer
-    /// holds the lease.
+    /// its Petri records and lease, its platform records, its summary,
+    /// projection and stream. The caller has ended the run's worker, so no
+    /// writer holds the lease.
     pub async fn delete_run(&self, run_id: RunId) -> Result<(), ProjectError> {
         // Under the run's pass lock: no pass reads the rows being deleted,
         // and no cache outlives them.
@@ -299,7 +299,10 @@ impl Projector {
         let id = run_id.to_string();
         let mut views = self.views.begin_write().await?;
         fabro_db::lock_scope(&mut views, LockScope::Run(&id)).await?;
+        // A final pass can put the summary back if it is deleted before
+        // taking the pass lock. Delete all the rows write_view commits here.
         for delete in [
+            "DELETE FROM runs WHERE id = $1",
             "DELETE FROM petri_stream WHERE run_id = $1",
             "DELETE FROM petri_projection WHERE run_id = $1",
             "DELETE FROM platform_records WHERE run_id = $1",

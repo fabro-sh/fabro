@@ -279,15 +279,6 @@ impl RunSummaryStore {
             .try_get("stored")?)
     }
 
-    pub(crate) async fn delete_canonical(&self, run_id: &RunId) -> Result<()> {
-        self.db
-            .query("DELETE FROM runs WHERE id = $1")
-            .bind(run_id.to_string())
-            .execute()
-            .await?;
-        Ok(())
-    }
-
     pub async fn get(&self, run_id: &RunId, now: DateTime<Utc>) -> Result<Option<Run>> {
         let row = self
             .db
@@ -700,7 +691,6 @@ fn overlay_live_wall_time(run: &mut Run, now: DateTime<Utc>) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::time::Duration;
 
     use chrono::{DateTime, Utc};
     use fabro_db::test_support::TestDatabase;
@@ -712,7 +702,6 @@ mod tests {
     };
     use lithos_llm::types::{Cost, CostSource, TokenCounts, Usage};
     use strum::VariantArray as _;
-    use tokio::time;
     use ulid::Ulid;
 
     use super::{
@@ -1353,33 +1342,5 @@ mod tests {
 
         let run = store.get(&run_id, created_at).await.unwrap().unwrap();
         assert_eq!(run.size, RunSize::S);
-    }
-
-    /// On a SQLite file, where the store's connections compete for the one
-    /// write lock.
-    #[tokio::test]
-    async fn canonical_delete_waits_for_a_concurrent_sqlite_writer() {
-        let directory = tempfile::tempdir().unwrap();
-        let database = fabro_db::Database::connect(directory.path().join("fabro.sqlite3"))
-            .await
-            .unwrap();
-        database.migrate().await.unwrap();
-        let store = RunSummaryStore::new(database.sqly().clone());
-        let created_at = dt("2026-08-27T12:00:00Z");
-        let id = run_id(created_at.timestamp_millis().cast_unsigned(), 5);
-        write(&store, &projection(id, "created", created_at)).await;
-
-        let blocker = store.db.begin_write().await.unwrap();
-        let contender = store.clone();
-        let delete = tokio::spawn(async move { contender.delete_canonical(&id).await });
-        time::sleep(Duration::from_millis(25)).await;
-        assert!(
-            !delete.is_finished(),
-            "delete should wait for the existing writer"
-        );
-
-        blocker.commit().await.unwrap();
-        delete.await.unwrap().unwrap();
-        assert!(!store.contains(&id).await.unwrap());
     }
 }

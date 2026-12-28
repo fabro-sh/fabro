@@ -2848,12 +2848,6 @@ async fn delete_run_internal(
     }
 
     state
-        .stores
-        .runs
-        .delete_run(&id)
-        .await
-        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    state
         .petri_projector
         .delete_run(id)
         .await
