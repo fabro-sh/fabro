@@ -7190,7 +7190,7 @@ dependencies = [
 [[package]]
 name = "sqly"
 version = "0.1.0"
-source = "git+https://github.com/lithoscomputer/sqly?rev=0ee4ac21d18df99b0692f6f0d009f020cc1bab01#0ee4ac21d18df99b0692f6f0d009f020cc1bab01"
+source = "git+https://github.com/lithoscomputer/sqly?rev=033f773543e87bf47373ff8a0412655193469a1f#033f773543e87bf47373ff8a0412655193469a1f"
 dependencies = [
  "async-stream",
  "futures-core",
