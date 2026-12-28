@@ -144,9 +144,9 @@ pub(super) async fn persist_new_run(
     );
     let summaries = store.run_summary_store();
     let platform_records = summaries.platform_records();
-    for record in [created, submitted] {
+    for record in [&created, &submitted] {
         platform_records
-            .append(&run_id, &record, None)
+            .append(&run_id, record, None)
             .await
             .map_err(|err| Error::engine_with_source("run store operation failed", err))?;
     }

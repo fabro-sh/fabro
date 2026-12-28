@@ -30,7 +30,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fabro_checkpoint::author::GitAuthor;
-use fabro_db::DbPool;
 use fabro_store::platform_records::{CheckpointRecord, GitIdentityRecord, RunBranchRecord};
 use fabro_store::{PlatformRecord, PlatformRecordKind, StagePosition, StoredPlatformRecord};
 use fabro_types::settings::run::RunNamespace;
@@ -437,18 +436,21 @@ pub async fn origin_of(
 
 /// The stages of a run by `(execution, firing)`, as the projector's fold
 /// state names them: what a timeline labels its checkpoints with, and what
-/// a fork target such as `build@2` resolves through. `views` is the pool
-/// the view tables live in.
-pub async fn stage_labels(views: &DbPool, run_id: RunId) -> Result<StageLabels, ProjectError> {
-    let fold_json: Option<String> =
-        sqlx::query_scalar("SELECT fold_json FROM petri_projection WHERE run_id = ?")
-            .bind(run_id.to_string())
-            .fetch_optional(views)
-            .await
-            .map_err(ProjectError::Database)?;
-    let Some(fold_json) = fold_json else {
+/// a fork target such as `build@2` resolves through. `views` is the
+/// database the view tables live in.
+pub async fn stage_labels(
+    views: &sqly::Database,
+    run_id: RunId,
+) -> Result<StageLabels, ProjectError> {
+    let row = views
+        .query("SELECT fold_json FROM petri_projection WHERE run_id = $1")
+        .bind(run_id.to_string())
+        .fetch_optional()
+        .await?;
+    let Some(row) = row else {
         return Ok(BTreeMap::new());
     };
+    let fold_json: String = row.try_get("fold_json")?;
     let state: FoldState = serde_json::from_str(&fold_json).map_err(ProjectError::Encode)?;
     Ok(state
         .stages
