@@ -144,7 +144,8 @@ mod tests {
     use petri_runtime::ir::{Attempt, FiringId, NodeId, Outcome, Status};
 
     use super::*;
-    use crate::projector::stream;
+    use crate::projection::RunView;
+    use crate::projector::{Positions, stream};
 
     /// A firing's engine event at `seq`, recorded at `at`.
     fn engine_event(seq: u64, firing: u64, at: u64, body: Event) -> RunEvent {
@@ -326,8 +327,8 @@ mod tests {
             "platform 26",
             "platform 27",
         ]);
-        let mut positions = crate::projector::Positions::default();
-        let mut view = crate::projection::RunView::new();
+        let mut positions = Positions::default();
+        let mut view = RunView::new();
         stream::stream_rows(&items, &mut view, &mut positions, &mut 0).unwrap();
         assert_eq!(positions.platform_seq, 28);
     }
