@@ -253,7 +253,7 @@ jobs:
         run: |
           crates=(
             fabro-db
-            # fabro-automation
+            fabro-automation
             fabro-petri
             fabro-environment
             fabro-store
