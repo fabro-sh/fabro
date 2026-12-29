@@ -323,7 +323,29 @@ Authorization = "do-not-print" trailing-invalid-content
 }
 
 #[tokio::test]
-async fn corrupted_stored_row_returns_typed_error() {
+async fn invalid_stored_revision_returns_stored_revision_error() {
+    // Only SQLite lets us bypass the revision check on this disposable database.
+    let database = TestDatabase::sqlite().await;
+    let store = McpServerStore::load((*database).clone()).await.unwrap();
+    let server = store.create(draft("broken", "Broken")).await.unwrap();
+    database
+        .query("PRAGMA ignore_check_constraints = ON")
+        .execute()
+        .await
+        .unwrap();
+    database
+        .query("UPDATE mcp_servers SET revision = 'not-a-revision' WHERE id = $1")
+        .bind(server.id.as_str())
+        .execute()
+        .await
+        .unwrap();
+
+    let err = McpServerStore::load((*database).clone()).await.unwrap_err();
+    assert!(matches!(err, McpServerStoreError::StoredRevision { id, .. } if id == server.id));
+}
+
+#[tokio::test]
+async fn non_string_env_value_returns_json_decode_error() {
     let (_dir, database) = test_database().await;
     // The env map is a JSON object, which the table checks allow, but its
     // value is a number where the store writes strings.

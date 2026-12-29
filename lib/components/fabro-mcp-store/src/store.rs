@@ -5,7 +5,7 @@ use std::str::FromStr as _;
 use std::sync::RwLock;
 
 use chrono::Utc;
-use fabro_db::{ImportReport, NulCharacter, reject_nul};
+use fabro_db::{ImportReport, NulCharacter};
 use fabro_types::settings::run::{McpHttpProtocol, McpServerSettings, McpTransport};
 use fabro_types::{
     McpServerDefinition, McpServerDraft, McpServerId, McpServerReplace, McpServerRevision,
@@ -432,9 +432,9 @@ async fn revision_mismatch_error(
 /// PostgreSQL cannot store one in text or read one out of a JSON string, and
 /// no process argument, environment variable or HTTP header can carry one.
 fn reject_nul_text(definition: &McpServerDefinition) -> Result<(), NulCharacter> {
-    reject_nul("display_name", &definition.display_name)?;
+    fabro_db::reject_nul("display_name", &definition.display_name)?;
     if let Some(description) = &definition.description {
-        reject_nul("description", description)?;
+        fabro_db::reject_nul("description", description)?;
     }
     let (command, url, map_field, map) = match &definition.transport {
         McpTransport::Stdio { command, env } | McpTransport::Sandbox { command, env, .. } => {
@@ -443,14 +443,14 @@ fn reject_nul_text(definition: &McpServerDefinition) -> Result<(), NulCharacter>
         McpTransport::Http { url, headers, .. } => (None, Some(url), "headers", headers),
     };
     for argument in command.into_iter().flatten() {
-        reject_nul("command", argument)?;
+        fabro_db::reject_nul("command", argument)?;
     }
     if let Some(url) = url {
-        reject_nul("url", url)?;
+        fabro_db::reject_nul("url", url)?;
     }
     for (key, value) in map {
-        reject_nul(map_field, key)?;
-        reject_nul(map_field, value)?;
+        fabro_db::reject_nul(map_field, key)?;
+        fabro_db::reject_nul(map_field, value)?;
     }
     Ok(())
 }
