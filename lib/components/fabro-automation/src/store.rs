@@ -1,6 +1,6 @@
 use std::str::FromStr as _;
 
-use fabro_db::{NulCharacter, reject_nul};
+use fabro_db::NulCharacter;
 use fabro_types::{GitRunTarget, RunTarget};
 use sqly::{Database, Row, Transaction};
 
@@ -108,7 +108,7 @@ impl AutomationStore {
         message: Option<&str>,
     ) -> Result<(), AutomationStoreError> {
         if let Some(message) = message {
-            reject_nul("last_error", message)?;
+            fabro_db::reject_nul("last_error", message)?;
         }
         let result = self
             .db
@@ -360,29 +360,29 @@ fn automations_from_rows(rows: &[Row]) -> Result<Vec<Automation>, AutomationStor
 /// Fails when a text value the automation writes holds a NUL character,
 /// which PostgreSQL cannot store in text while SQLite does.
 pub(crate) fn reject_nul_text(automation: &Automation) -> Result<(), NulCharacter> {
-    reject_nul("name", &automation.name)?;
+    fabro_db::reject_nul("name", &automation.name)?;
     if let Some(description) = &automation.description {
-        reject_nul("description", description)?;
+        fabro_db::reject_nul("description", description)?;
     }
     if let Some(environment_id) = &automation.environment_id {
-        reject_nul("environment_id", environment_id)?;
+        fabro_db::reject_nul("environment_id", environment_id)?;
     }
     let target = stored_git_target(automation);
-    reject_nul("target.repo", &target.repo)?;
-    reject_nul("target.branch", &target.branch)?;
+    fabro_db::reject_nul("target.repo", &target.repo)?;
+    fabro_db::reject_nul("target.branch", &target.branch)?;
     if let Some(tag) = &target.tag {
-        reject_nul("target.tag", tag)?;
+        fabro_db::reject_nul("target.tag", tag)?;
     }
-    reject_nul("workflow", &automation.workflow)?;
+    fabro_db::reject_nul("workflow", &automation.workflow)?;
     if let Some(source) = &automation.workflow_source {
-        reject_nul("workflow_source.repo", &source.repo)?;
-        reject_nul("workflow_source.branch", &source.branch)?;
+        fabro_db::reject_nul("workflow_source.repo", &source.repo)?;
+        fabro_db::reject_nul("workflow_source.branch", &source.branch)?;
         if let Some(tag) = &source.tag {
-            reject_nul("workflow_source.tag", tag)?;
+            fabro_db::reject_nul("workflow_source.tag", tag)?;
         }
     }
     for trigger in automation.schedule_triggers() {
-        reject_nul("triggers.expression", &trigger.expression)?;
+        fabro_db::reject_nul("triggers.expression", &trigger.expression)?;
     }
     Ok(())
 }

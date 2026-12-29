@@ -217,6 +217,37 @@ async fn legacy_environment_backfill_prefers_default_then_a_single_compatible_en
 }
 
 #[tokio::test]
+async fn legacy_environment_backfill_skips_stored_nul_and_updates_other_rows() {
+    // Only SQLite can contain text with a NUL from an older release.
+    let database = TestDatabase::sqlite().await;
+    insert_environment(&database, "default", "docker").await;
+    insert_incomplete_automation(&database, "legacy").await;
+    insert_incomplete_automation(&database, "valid").await;
+    database
+        .query("UPDATE automations SET description = $1 WHERE id = 'legacy'")
+        .bind("old\0description")
+        .execute()
+        .await
+        .unwrap();
+
+    let store = AutomationStore::new((*database).clone());
+    let legacy = AutomationId::new("legacy").unwrap();
+    let original = store.get(&legacy).await.unwrap().unwrap();
+    let report = fabro_automation::backfill_environment_selectors(&database)
+        .await
+        .unwrap();
+
+    assert_eq!(report.updated_rows, 1);
+    assert_eq!(store.get(&legacy).await.unwrap().unwrap(), original);
+    let valid = store
+        .get(&AutomationId::new("valid").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(valid.environment_id.as_deref(), Some("default"));
+}
+
+#[tokio::test]
 async fn legacy_environment_backfill_leaves_ambiguous_or_empty_catalogs_incomplete() {
     let (_dir, database) = test_database().await;
     database
