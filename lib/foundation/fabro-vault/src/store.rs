@@ -180,6 +180,9 @@ impl SecretStore {
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<SecretEntry>, SecretStoreError> {
+        if !may_be_stored(name) {
+            return Ok(None);
+        }
         let row = Box::pin(
             self.db
                 .query(
@@ -218,27 +221,14 @@ impl SecretStore {
     ) -> Result<SecretMetadata, SecretStoreError> {
         validate_write(name, value, secret_type, description)?;
         let now = Utc::now().to_rfc3339();
-        Box::pin(async {
-            let mut transaction = self.db.begin_write().await?;
-            let metadata = upsert_secret(
-                &mut transaction,
-                name,
-                value,
-                secret_type,
-                description,
-                &now,
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok(metadata)
-        })
+        Box::pin(in_write_transaction(&self.db, async |transaction| {
+            upsert_secret(transaction, name, value, secret_type, description, &now).await
+        }))
         .await
     }
 
     pub async fn remove(&self, name: &str) -> Result<(), SecretStoreError> {
-        // No stored name holds a NUL character, and PostgreSQL refuses one
-        // in a bound value, so answer as SQLite would without asking.
-        if name.contains('\0') {
+        if !may_be_stored(name) {
             return Err(SecretStoreError::NotFound(name.to_string()));
         }
         let result = Box::pin(
@@ -268,9 +258,8 @@ impl SecretStore {
             )?;
         }
 
-        Box::pin(async {
-            let mut transaction = self.db.begin_write().await?;
-            for name in removals {
+        Box::pin(in_write_transaction(&self.db, async |transaction| {
+            for name in removals.iter().filter(|name| may_be_stored(name)) {
                 transaction
                     .query("DELETE FROM secrets WHERE name = $1")
                     .bind(name)
@@ -280,7 +269,7 @@ impl SecretStore {
             let now = Utc::now().to_rfc3339();
             for write in writes {
                 upsert_secret(
-                    &mut transaction,
+                    transaction,
                     &write.name,
                     &write.value,
                     write.secret_type,
@@ -289,9 +278,8 @@ impl SecretStore {
                 )
                 .await?;
             }
-            transaction.commit().await?;
             Ok(())
-        })
+        }))
         .await
     }
 
@@ -355,6 +343,37 @@ impl SecretStore {
             .collect::<Result<HashMap<_, _>, _>>()?;
         Ok(SecretSnapshot(Vault::from_entries(entries)))
     }
+}
+
+/// Runs `body` in a write transaction, committing when it succeeds and rolling
+/// back when it fails: sqly closes the connection of a transaction dropped
+/// unfinished instead of returning it to the pool.
+async fn in_write_transaction<T>(
+    db: &sqly::Database,
+    body: impl AsyncFnOnce(&mut Transaction) -> Result<T, SecretStoreError>,
+) -> Result<T, SecretStoreError> {
+    let mut transaction = db.begin_write().await?;
+    match body(&mut transaction).await {
+        Ok(value) => {
+            transaction.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            // The body's error is the one to report. A rollback that fails
+            // too leaves sqly to close the connection.
+            if let Err(rollback) = transaction.rollback().await {
+                warn!(error = ?rollback, "Rolling back a failed secret write failed");
+            }
+            Err(error)
+        }
+    }
+}
+
+/// No stored name holds a NUL character, since writes validate names, and
+/// PostgreSQL refuses one in a bound value. Lookups skip such a name and
+/// answer as SQLite would.
+fn may_be_stored(name: &str) -> bool {
+    !name.contains('\0')
 }
 
 async fn upsert_secret(
@@ -429,8 +448,7 @@ pub async fn import_legacy_json_once(
         }
     }
 
-    let (imported_names, skipped_rows) = Box::pin(async {
-        let mut transaction = db.begin_write().await?;
+    let (imported_names, skipped_rows) = Box::pin(in_write_transaction(db, async |transaction| {
         let mut imported_names = Vec::new();
         let mut skipped_rows = 0usize;
         for name in &names {
@@ -448,16 +466,15 @@ pub async fn import_legacy_json_once(
                 skipped_rows += 1;
                 continue;
             }
-            let inserted = insert_legacy_entry(&mut transaction, name, entry).await?;
+            let inserted = insert_legacy_entry(transaction, name, entry).await?;
             if inserted {
                 imported_names.push(name.clone());
             } else {
                 skipped_rows += 1;
             }
         }
-        transaction.commit().await?;
-        Ok::<_, SecretStoreError>((imported_names, skipped_rows))
-    })
+        Ok((imported_names, skipped_rows))
+    }))
     .await?;
     let backup_path = rename_imported_legacy_file(source_path).await?;
     let report = ImportReport {

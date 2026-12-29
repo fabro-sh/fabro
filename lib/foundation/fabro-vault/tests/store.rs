@@ -3,7 +3,7 @@
     reason = "secret-store integration tests use panic-on-failure fixture setup"
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{TimeZone as _, Utc};
 use fabro_db::test_support::TestDatabase;
@@ -410,6 +410,11 @@ async fn nul_characters_are_rejected_before_writing() {
         store.remove("KEPT\0").await,
         Err(SecretStoreError::NotFound(_))
     ));
+    // No stored name holds NUL, so lookups by one find nothing on either
+    // database instead of PostgreSQL refusing the bound name.
+    assert!(store.get("KEPT\0").await.unwrap().is_none());
+    store.apply(&["KEPT\0".to_string()], &[]).await.unwrap();
+    assert_eq!(store.get("KEPT").await.unwrap().unwrap().value, "before");
 }
 
 #[tokio::test]
@@ -455,6 +460,116 @@ async fn import_skips_entries_with_nul_characters_and_imports_the_rest() {
         fs::read_to_string(&report.backup_path).await.unwrap(),
         source_contents
     );
+}
+
+// A write that fails inside its transaction must roll back and return the
+// connection to the pool: sqly closes the connection of a transaction
+// dropped unfinished. A trigger makes every write fail after it begins.
+#[tokio::test]
+async fn failed_writes_roll_back_and_keep_their_connection() {
+    let (dir, database) = test_database().await;
+    let store = secret_store(&database);
+    store
+        .set("KEPT", "before", SecretType::Token, None)
+        .await
+        .unwrap();
+    let (create_trigger, drop_trigger): (&[&'static str], &'static str) = if database.is_postgres()
+    {
+        (
+            &[
+                "CREATE FUNCTION reject_secret() RETURNS trigger LANGUAGE plpgsql \
+                     AS 'BEGIN RAISE EXCEPTION ''rejected''; END'",
+                "CREATE TRIGGER reject_secret BEFORE INSERT ON secrets \
+                     FOR EACH ROW EXECUTE FUNCTION reject_secret()",
+            ],
+            "DROP TRIGGER reject_secret ON secrets",
+        )
+    } else {
+        (
+            &[
+                "CREATE TRIGGER reject_secret BEFORE INSERT ON secrets \
+                 BEGIN SELECT RAISE(ABORT, 'rejected'); END",
+                "CREATE TEMP TABLE connection_marker (id INTEGER)",
+            ],
+            "DROP TRIGGER reject_secret",
+        )
+    };
+    for sql in create_trigger {
+        database.query(*sql).execute().await.unwrap();
+    }
+    let pids_before = connection_ids(&database).await;
+
+    let source = dir.path().join("secrets.json");
+    fs::write(
+        &source,
+        r#"{"LEGACY":{"value":"v","type":"token","created_at":"2026-07-11T12:00:00Z","updated_at":"2026-07-11T12:00:00Z"}}"#,
+    )
+    .await
+    .unwrap();
+    let write = SecretStoreWrite {
+        name:        "NEW".to_string(),
+        value:       "new".to_string(),
+        secret_type: SecretType::Token,
+        description: None,
+    };
+    assert!(
+        store
+            .set("NEW", "new", SecretType::Token, None)
+            .await
+            .is_err()
+    );
+    assert!(store.apply(&["KEPT".to_string()], &[write]).await.is_err());
+    assert!(import_legacy_json_once(&database, &source).await.is_err());
+
+    assert_eq!(connection_ids(&database).await, pids_before);
+    database.query(drop_trigger).execute().await.unwrap();
+    let names = store
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|secret| secret.name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["KEPT"], "the failed writes must leave nothing");
+    assert!(source.exists(), "a failed import must keep the legacy file");
+}
+
+/// Identifies the pooled connections, so a closed one shows up as a change:
+/// on PostgreSQL the backend PIDs of the whole default pool of five, held at
+/// once; on SQLite, whose fixture has one connection, whether the TEMP table
+/// `connection_marker`, which dies with its connection, still exists.
+async fn connection_ids(database: &TestDatabase) -> BTreeSet<i64> {
+    if !database.is_postgres() {
+        let markers: i64 = database
+            .query(
+                "SELECT COUNT(*) AS count FROM sqlite_temp_master \
+                 WHERE name = 'connection_marker'",
+            )
+            .fetch_one()
+            .await
+            .unwrap()
+            .try_get("count")
+            .unwrap();
+        return BTreeSet::from([markers]);
+    }
+    let mut ids = BTreeSet::new();
+    let mut transactions = Vec::new();
+    for _ in 0..5 {
+        let mut transaction = database.begin_write().await.unwrap();
+        let id: i64 = transaction
+            .query("SELECT pg_backend_pid()::BIGINT AS pid")
+            .fetch_one()
+            .await
+            .unwrap()
+            .try_get("pid")
+            .unwrap();
+        ids.insert(id);
+        transactions.push(transaction);
+    }
+    for transaction in transactions {
+        transaction.rollback().await.unwrap();
+    }
+    ids
 }
 
 #[test]
