@@ -246,8 +246,22 @@ jobs:
           pin="$(sed -n 's/^const RUNNER_PIN: &str = "\([0-9a-f]*\)";$/\1/p' "$backend")"
           test -n "$pin"
           docker pull "ghcr.io/lithoscomputer/ubuntu-24.04:slim-$pin"
-      # Add each crate here as its store moves onto sqly.
-      - run: cargo nextest run --locked --profile ci --status-level slow -p fabro-db -p fabro-variable -p fabro-store -p fabro-petri -p fabro-vault
+      # Add each crate here as its store moves onto sqly. A store port
+      # uncomments its own line; a stable crate separates every two pending
+      # ones, so ports that merge in any order touch different hunks.
+      - name: Run the sqly crates' tests on PostgreSQL
+        run: |
+          crates=(
+            fabro-db
+            # fabro-automation
+            fabro-petri
+            # fabro-environment
+            fabro-store
+            # fabro-mcp-store
+            fabro-variable
+            fabro-vault
+          )
+          cargo nextest run --locked --profile ci --status-level slow "${crates[@]/#/--package=}"
 
   test-macos:
     name: Test (macOS)
