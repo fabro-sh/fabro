@@ -1057,7 +1057,7 @@ async fn restart_paused_run(stop: impl FnOnce(&mut RunningServer, u32)) {
 
     stop(&mut server, worker);
     assert!(
-        !fabro_proc::process_running(worker),
+        !fabro_proc::process_running_strict(worker),
         "the worker survived shutdown"
     );
     server.launch().await;
