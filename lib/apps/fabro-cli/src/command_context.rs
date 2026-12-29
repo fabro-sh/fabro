@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context as _, Result, bail};
 use fabro_auth::SqlVaultCredentialSource;
 use fabro_config::{CliLayer, Storage, load_llm_overlay};
+use fabro_db::Database;
 use fabro_llm::credentials::CredentialProvider;
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_types::UserSettings;
@@ -171,7 +172,8 @@ impl CommandContext {
             .llm_source
             .get_or_try_init(|| async move {
                 let storage = Storage::new(&storage_dir);
-                let store = SecretStore::open(storage.sqlite_path(), storage.secrets_path())
+                let database = Database::open(&storage).await?;
+                let store = SecretStore::open(&database, storage.secrets_path())
                     .await
                     .context("opening the Fabro secret store")?;
                 let source: Arc<dyn CredentialProvider> =
