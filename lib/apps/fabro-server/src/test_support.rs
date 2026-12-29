@@ -651,7 +651,7 @@ pub async fn test_environment_from_storage_dir(
     id: &str,
 ) -> anyhow::Result<Option<fabro_environment::Environment>> {
     let database = fabro_db::Database::connect(Storage::new(storage_dir).sqlite_path()).await?;
-    let store = fabro_environment::EnvironmentStore::load(database.clone_pool(), false).await?;
+    let store = fabro_environment::EnvironmentStore::load(database.sqly().clone(), false).await?;
     let id = fabro_environment::EnvironmentId::new(id)?;
     Ok(store.get(&id))
 }
@@ -674,7 +674,7 @@ fn test_database(
             database.migrate().await?;
             fabro_vault::import_legacy_json_once(database.pool(), vault_path).await?;
             if let Some(provider) = default_environment_provider {
-                fabro_environment::seed_default_environment(database.pool(), provider).await?;
+                fabro_environment::seed_default_environment(database.sqly(), provider).await?;
             }
             Ok(database)
         })

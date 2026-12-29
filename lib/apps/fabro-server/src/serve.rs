@@ -673,7 +673,7 @@ where
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("environments");
-    fabro_environment::import_legacy_directory_once(database.pool(), &legacy_environment_dir)
+    fabro_environment::import_legacy_directory_once(database.sqly(), &legacy_environment_dir)
         .await
         .with_context(|| {
             format!(

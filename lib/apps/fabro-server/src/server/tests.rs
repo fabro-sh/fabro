@@ -86,7 +86,7 @@ fn test_environment_store(
 ) -> (tempfile::TempDir, EnvironmentStore) {
     let temp = tempfile::tempdir().expect("environment store tempdir should be created");
     let db_path = temp.path().join("fabro.sqlite3");
-    let pool = std::thread::spawn(move || {
+    let db = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -100,17 +100,17 @@ fn test_environment_store(
                 .await
                 .expect("test environment database should migrate");
             if let Some(provider) = default_provider {
-                fabro_environment::seed_default_environment(database.pool(), provider)
+                fabro_environment::seed_default_environment(database.sqly(), provider)
                     .await
                     .expect("test default environment should seed");
             }
-            database.clone_pool()
+            database.sqly().clone()
         })
     })
     .join()
     .expect("environment store setup thread should not panic");
     let store = load_store_blocking("environment store", move || async move {
-        EnvironmentStore::load(pool, local_enabled)
+        EnvironmentStore::load(db, local_enabled)
             .await
             .map_err(anyhow::Error::new)
     })
