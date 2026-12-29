@@ -406,6 +406,66 @@ async fn corrupt_workflow_source_rows_are_rejected_as_stored_shape_errors() {
 }
 
 #[tokio::test]
+async fn duplicate_create_keeps_pooled_connection_alive() {
+    let (_dir, database) = test_database().await;
+    let store = AutomationStore::new((*database).clone());
+    store.create(draft("nightly", true)).await.unwrap();
+    // The in-memory SQLite fixture has one connection, and a TEMP table lives
+    // only as long as that connection.
+    if !database.is_postgres() {
+        database
+            .query("CREATE TEMP TABLE connection_marker (id INTEGER)")
+            .execute()
+            .await
+            .unwrap();
+    }
+    let before = postgres_backend_pids(&database).await;
+
+    let err = store.create(draft("nightly", true)).await.unwrap_err();
+    assert!(matches!(err, AutomationStoreError::AlreadyExists { .. }));
+
+    let message = "a duplicate create must return its connection to the pool instead of closing it";
+    assert_eq!(postgres_backend_pids(&database).await, before, "{message}");
+    if !database.is_postgres() {
+        let marked = database
+            .query("SELECT 1 AS found FROM sqlite_temp_master WHERE name = 'connection_marker'")
+            .fetch_optional()
+            .await
+            .unwrap()
+            .is_some();
+        assert!(marked, "{message}");
+    }
+}
+
+/// The backend PIDs of all five connections of the default pool, held at
+/// once, so a closed connection shows up as a new PID; empty on SQLite.
+async fn postgres_backend_pids(database: &TestDatabase) -> Vec<i32> {
+    if !database.is_postgres() {
+        return Vec::new();
+    }
+    let mut transactions = Vec::new();
+    let mut pids = Vec::new();
+    for _ in 0..5 {
+        let mut transaction = database.begin_write().await.unwrap();
+        pids.push(
+            transaction
+                .query("SELECT pg_backend_pid() AS pid")
+                .fetch_one()
+                .await
+                .unwrap()
+                .try_get::<i32>("pid")
+                .unwrap(),
+        );
+        transactions.push(transaction);
+    }
+    for transaction in transactions {
+        transaction.rollback().await.unwrap();
+    }
+    pids.sort_unstable();
+    pids
+}
+
+#[tokio::test]
 async fn disabled_api_trigger_normalizes_to_absent() {
     let (_dir, database) = test_database().await;
     let store = AutomationStore::new((*database).clone());

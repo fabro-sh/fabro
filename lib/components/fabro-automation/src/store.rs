@@ -129,6 +129,8 @@ impl AutomationStore {
         reject_nul_text(&automation)?;
         let mut transaction = self.db.begin_write().await?;
         if !insert_automation_ignoring_conflict(&mut transaction, &automation).await? {
+            // Dropping an unfinished transaction closes its pooled connection.
+            transaction.rollback().await?;
             return Err(AutomationStoreError::AlreadyExists { id });
         }
         transaction.commit().await?;
