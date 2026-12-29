@@ -566,31 +566,24 @@ async fn relative_environment_cwd_over_rest_returns_unprocessable_entity() {
 }
 
 #[tokio::test]
-async fn nul_in_environment_label_returns_unprocessable_entity() {
+async fn nul_in_environment_cwd_returns_unprocessable_entity() {
     let (app, temp_dir, _environment_dir) = environment_app();
-    let mut body = environment_body("nul-label", "local");
-    body["labels"] = json!({ "team": "a\u{0}b" });
+    let mut body = environment_body("nul-cwd", "local");
+    body["cwd"] = json!("/work\0space");
 
     let response = app
         .oneshot(json_request(Method::POST, "/environments", &body))
         .await
-        .expect("NUL label create should respond");
+        .expect("NUL cwd create should respond");
     let error = response_json(
         response,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "POST /api/v1/environments NUL label",
+        "POST /api/v1/environments NUL cwd",
     )
     .await;
 
-    assert_eq!(
-        error["errors"][0]["detail"],
-        "labels contains a NUL character"
-    );
-    assert!(
-        persisted_environment(&temp_dir, "nul-label")
-            .await
-            .is_none()
-    );
+    assert_eq!(error["errors"][0]["detail"], "cwd contains a NUL character");
+    assert!(persisted_environment(&temp_dir, "nul-cwd").await.is_none());
 }
 
 #[tokio::test]

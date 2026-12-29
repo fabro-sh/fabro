@@ -439,9 +439,8 @@ async fn revision_mismatch_error(
     })
 }
 
-/// Fails when a text value the environment writes holds a NUL character.
-/// PostgreSQL cannot store one in text, and no path, image reference,
-/// Dockerfile, label or environment variable can carry one anyway.
+/// Reject NUL in PostgreSQL text fields and values used by the sandbox.
+/// Labels are JSON metadata, so their NUL characters are escaped on write.
 #[expect(
     clippy::disallowed_methods,
     reason = "checking InterpString source text, which is what the store writes"
@@ -459,10 +458,6 @@ fn reject_nul_text(environment: &Environment) -> Result<(), NulCharacter> {
     }
     for allow in &settings.network.allow {
         fabro_db::reject_nul("network.allow", allow)?;
-    }
-    for (key, value) in &settings.labels {
-        fabro_db::reject_nul("labels", key)?;
-        fabro_db::reject_nul("labels", value)?;
     }
     for (key, value) in &settings.env {
         fabro_db::reject_nul("env", key)?;

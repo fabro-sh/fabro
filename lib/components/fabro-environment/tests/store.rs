@@ -172,7 +172,7 @@ async fn maps_network_lifecycle_and_inline_dockerfile_round_trip() -> anyhow::Re
     settings.lifecycle.auto_stop = Some("30m".parse()?);
     settings
         .labels
-        .insert("team".to_string(), "platform".to_string());
+        .insert("te\0am".to_string(), "plat\0form".to_string());
     settings.env.insert(
         "TOKEN".to_string(),
         InterpString::parse("Bearer {{ secrets.API_TOKEN }}"),
@@ -365,10 +365,6 @@ async fn nul_characters_are_rejected_before_writing() -> anyhow::Result<()> {
                 docker:     None,
                 dockerfile: Some(DockerfileSource::Inline("FROM alpine\0\n".to_string())),
             },
-            ..base.clone()
-        }),
-        ("labels", EnvironmentSettings {
-            labels: HashMap::from([("team".to_string(), "a\0b".to_string())]),
             ..base.clone()
         }),
         ("env", EnvironmentSettings {
