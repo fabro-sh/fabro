@@ -62,14 +62,11 @@ async fn artifact_worker_captures_large_files_in_the_configured_local_store() {
         fabro_db::Database::connect(fabro_config::Storage::new(&server.storage_dir).sqlite_path())
             .await
             .unwrap();
-    let blobs = fabro_store::BlobStore::new(database.clone_pool());
-    let (rebuilt, _, _) = fabro_petri::test_support::rebuild(
-        database.pool(),
-        database.sqly(),
-        run_id.parse().unwrap(),
-    )
-    .await
-    .unwrap();
+    let blobs = fabro_store::BlobStore::new(database.sqly().clone());
+    let (rebuilt, _, _) =
+        fabro_petri::test_support::rebuild(database.sqly(), run_id.parse().unwrap())
+            .await
+            .unwrap();
     assert_eq!(
         serde_json::to_value(rebuilt.unwrap().artifacts).unwrap(),
         projection["artifacts"]

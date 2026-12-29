@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use fabro_types::BlobHash;
-use sqlx::SqlitePool;
+use sqly::Database;
 
 use crate::{Error, Result};
 
@@ -22,7 +22,7 @@ impl From<Bytes> for Blob {
 /// The content-addressed `blobs` table: every blob once, under its
 /// SHA-256.
 pub struct BlobStore {
-    pool: SqlitePool,
+    db: Database,
 }
 
 impl std::fmt::Debug for BlobStore {
@@ -32,31 +32,33 @@ impl std::fmt::Debug for BlobStore {
 }
 
 impl BlobStore {
-    /// Creates a blob store backed by a SQLite pool whose migrations have run.
+    /// A blob store over a migrated database.
     #[must_use]
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(db: Database) -> Self {
+        Self { db }
     }
 
     pub async fn write(&self, bytes: &[u8]) -> Result<BlobHash> {
         let blob_hash = BlobHash::new(bytes);
-        let result = sqlx::query(
-            "INSERT INTO blobs (hash, data) VALUES (?, ?) \
-             ON CONFLICT(hash) DO NOTHING",
-        )
-        .bind(blob_hash.to_string())
-        .bind(bytes)
-        .execute(&self.pool)
-        .await?;
+        let result = self
+            .db
+            .query("INSERT INTO blobs (hash, data) VALUES ($1, $2) ON CONFLICT(hash) DO NOTHING")
+            .bind(blob_hash.to_string())
+            .bind(bytes)
+            .execute()
+            .await?;
 
         if result.rows_affected() == 1 {
             return Ok(blob_hash);
         }
 
-        let stored: Vec<u8> = sqlx::query_scalar("SELECT data FROM blobs WHERE hash = ?")
+        let stored: Vec<u8> = self
+            .db
+            .query("SELECT data FROM blobs WHERE hash = $1")
             .bind(blob_hash.to_string())
-            .fetch_one(&self.pool)
-            .await?;
+            .fetch_one()
+            .await?
+            .try_get("data")?;
         if stored == bytes {
             Ok(blob_hash)
         } else {
@@ -65,13 +67,16 @@ impl BlobStore {
     }
 
     pub async fn read(&self, blob_hash: &BlobHash) -> Result<Option<Bytes>> {
-        let stored: Option<Vec<u8>> = sqlx::query_scalar("SELECT data FROM blobs WHERE hash = ?")
+        let row = self
+            .db
+            .query("SELECT data FROM blobs WHERE hash = $1")
             .bind(blob_hash.to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional()
             .await?;
-        let Some(stored) = stored else {
+        let Some(row) = row else {
             return Ok(None);
         };
+        let stored: Vec<u8> = row.try_get("data")?;
         if BlobHash::new(&stored) != *blob_hash {
             return Err(Error::BlobIntegrity {
                 blob_hash: *blob_hash,
@@ -81,11 +86,13 @@ impl BlobStore {
     }
 
     pub async fn exists(&self, blob_hash: &BlobHash) -> Result<bool> {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blobs WHERE hash = ?)")
+        let row = self
+            .db
+            .query("SELECT hash FROM blobs WHERE hash = $1")
             .bind(blob_hash.to_string())
-            .fetch_one(&self.pool)
+            .fetch_optional()
             .await?;
-        Ok(exists)
+        Ok(row.is_some())
     }
 }
 
@@ -94,6 +101,7 @@ mod tests {
     use std::sync::Arc;
 
     use bytes::Bytes;
+    use fabro_db::test_support::TestDatabase;
     use fabro_types::BlobHash;
 
     use super::BlobStore;
@@ -101,17 +109,24 @@ mod tests {
 
     type TestResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-    async fn sqlite_store() -> TestResult<(tempfile::TempDir, fabro_db::Database, BlobStore)> {
-        let dir = tempfile::tempdir()?;
-        let database = fabro_db::Database::connect(dir.path().join("fabro.sqlite3")).await?;
-        database.migrate().await?;
-        let store = BlobStore::new(database.clone_pool());
-        Ok((dir, database, store))
+    async fn store() -> (TestDatabase, BlobStore) {
+        let db = TestDatabase::new().await;
+        let store = BlobStore::new((*db).clone());
+        (db, store)
+    }
+
+    async fn insert(db: &TestDatabase, blob_hash: BlobHash, data: &[u8]) -> TestResult<()> {
+        db.query("INSERT INTO blobs (hash, data) VALUES ($1, $2)")
+            .bind(blob_hash.to_string())
+            .bind(data)
+            .execute()
+            .await?;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn sqlite_writes_reads_and_checks_existence() -> TestResult<()> {
-        let (_dir, database, store) = sqlite_store().await?;
+    async fn writes_reads_and_checks_existence() -> TestResult<()> {
+        let (db, store) = store().await;
         let store = Arc::new(store);
 
         let binary = [0_u8, 0xff, 0x80, b'a'];
@@ -132,23 +147,21 @@ mod tests {
         assert_eq!(store.read(&missing_hash).await?, None);
         assert!(!store.exists(&missing_hash).await?);
 
-        let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blobs")
-            .fetch_one(database.pool())
-            .await?;
+        let row_count: i64 = db
+            .query("SELECT COUNT(*) AS blobs FROM blobs")
+            .fetch_one()
+            .await?
+            .try_get("blobs")?;
         assert_eq!(row_count, 2);
         Ok(())
     }
 
     #[tokio::test]
-    async fn sqlite_write_rejects_conflicting_stored_bytes() -> TestResult<()> {
-        let (_dir, database, store) = sqlite_store().await?;
+    async fn write_rejects_conflicting_stored_bytes() -> TestResult<()> {
+        let (db, store) = store().await;
         let expected = b"expected";
         let blob_hash = BlobHash::new(expected);
-        sqlx::query("INSERT INTO blobs (hash, data) VALUES (?, ?)")
-            .bind(blob_hash.to_string())
-            .bind(b"different".as_slice())
-            .execute(database.pool())
-            .await?;
+        insert(&db, blob_hash, b"different").await?;
 
         let error = store
             .write(expected)
@@ -161,14 +174,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_read_rejects_bytes_that_do_not_match_hash() -> TestResult<()> {
-        let (_dir, database, store) = sqlite_store().await?;
+    async fn read_rejects_bytes_that_do_not_match_hash() -> TestResult<()> {
+        let (db, store) = store().await;
         let blob_hash = BlobHash::new(b"expected");
-        sqlx::query("INSERT INTO blobs (hash, data) VALUES (?, ?)")
-            .bind(blob_hash.to_string())
-            .bind(b"different".as_slice())
-            .execute(database.pool())
-            .await?;
+        insert(&db, blob_hash, b"different").await?;
 
         let error = store
             .read(&blob_hash)

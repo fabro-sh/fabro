@@ -9,7 +9,6 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fabro_server::test_support::{TestAppStateBuilder, test_store_bundle};
-use fabro_store::{BlobStore, test_support as store_test_support};
 use fabro_types::blob_ref;
 use tower::ServiceExt;
 
@@ -47,7 +46,7 @@ async fn get_json(app: &axum::Router, url: &str, status: StatusCode) -> serde_js
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn final_patch_survives_sandbox_removal_and_reports_unreadable_blobs() {
     // Execute a real command-only run in an isolated local checkout. Keeping
-    // the blob pool lets us simulate storage damage after verifying recovery.
+    // the database lets us simulate storage damage after verifying recovery.
     let workspace = tempfile::tempdir().unwrap();
     tokio::fs::write(workspace.path().join("README.md"), "original\n")
         .await
@@ -63,12 +62,10 @@ async fn final_patch_survives_sandbox_removal_and_reports_unreadable_blobs() {
         repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
             .unwrap();
     }
-    let pool = store_test_support::in_memory_pool_with(&[fabro_db::BLOBS_MIGRATION_SQL]);
-    let blobs = Arc::new(BlobStore::new(pool.clone()));
-    let store = Arc::new(store_test_support::test_database_with_blobs(Arc::clone(
-        &blobs,
-    )));
-    let (_, artifacts) = test_store_bundle();
+    let (store, artifacts) = test_store_bundle();
+    let blobs = store.blobs();
+    let summaries = store.run_summary_store();
+    let db = summaries.database();
     let state = TestAppStateBuilder::new()
         .in_process_execution()
         .store_bundle(store, artifacts)
@@ -145,9 +142,9 @@ async fn final_patch_survives_sandbox_removal_and_reports_unreadable_blobs() {
     assert_eq!(blobs.read(&hash).await.unwrap().unwrap(), patch);
 
     // A saved reference whose bytes are gone must not look like an empty diff.
-    sqlx::query("DELETE FROM blobs WHERE hash = ?")
+    db.query("DELETE FROM blobs WHERE hash = $1")
         .bind(hash.to_string())
-        .execute(&pool)
+        .execute()
         .await
         .unwrap();
     let missing = get_json(&app, &files_url(&run_id), StatusCode::INTERNAL_SERVER_ERROR).await;
@@ -155,10 +152,10 @@ async fn final_patch_survives_sandbox_removal_and_reports_unreadable_blobs() {
         missing["errors"][0]["detail"],
         "The saved final patch is missing."
     );
-    sqlx::query("INSERT INTO blobs (hash, data) VALUES (?, ?)")
+    db.query("INSERT INTO blobs (hash, data) VALUES ($1, $2)")
         .bind(hash.to_string())
         .bind(b"corrupt patch".as_slice())
-        .execute(&pool)
+        .execute()
         .await
         .unwrap();
     let corrupt = get_json(&app, &files_url(&run_id), StatusCode::INTERNAL_SERVER_ERROR).await;
@@ -167,10 +164,10 @@ async fn final_patch_survives_sandbox_removal_and_reports_unreadable_blobs() {
         "The saved final patch could not be read."
     );
     // Repair is visible on the next request; failed materializations aren't cached.
-    sqlx::query("UPDATE blobs SET data = ? WHERE hash = ?")
+    db.query("UPDATE blobs SET data = $1 WHERE hash = $2")
         .bind(patch.as_ref())
         .bind(hash.to_string())
-        .execute(&pool)
+        .execute()
         .await
         .unwrap();
     assert_eq!(

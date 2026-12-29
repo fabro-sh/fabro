@@ -712,7 +712,7 @@ where
         false
     };
     let store = Arc::new(fabro_store::Database::new(
-        Arc::new(fabro_store::BlobStore::new(database.clone_pool())),
+        Arc::new(fabro_store::BlobStore::new(database.sqly().clone())),
         Arc::new(fabro_store::RunSummaryStore::new(database.sqly().clone())),
     ));
     let (artifact_object_store, artifact_prefix) = build_artifact_object_store_with_server_secrets(

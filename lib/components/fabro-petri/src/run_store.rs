@@ -1,6 +1,6 @@
-//! Petri's run store over Fabro's SQLite database: the Petri store crate's
-//! `RunStore` and `RunLogs`, implemented on the pool Fabro's other stores
-//! share.
+//! Petri's run store over Fabro's database, SQLite or PostgreSQL: the Petri
+//! store crate's `RunStore` and `RunLogs`, implemented on the database
+//! Fabro's other stores share.
 //!
 //! # Tables
 //!
@@ -33,25 +33,35 @@
 //! lasts while any handle of the owner does.
 //!
 //! The lease ends when the last handle drops, by an operator's
-//! [`SqliteRunStore::release_lease`], or when the server observes the
+//! [`SqlRunStore::release_lease`], or when the server observes the
 //! worker's exit and calls the same method. Never by timeout. Dropping a
-//! handle spawns the release on the current Tokio runtime, because sqlx has
+//! handle spawns the release on the current Tokio runtime, because sqly has
 //! no synchronous path; the store awaits every spawned release before its
 //! next `open`, so a drop followed by an open observes the release. With no
 //! runtime at drop, the row stays leased until an operator releases it, and
 //! the drop says so in the log.
 //!
-//! Every write checks, inside its own transaction, that the handle's owner
-//! still holds the lease, and fails with `StaleOwner` otherwise.
+//! Every append checks, inside its own transaction, that the handle's owner
+//! still holds the lease, and fails with `StaleOwner` otherwise. It holds the
+//! run's `petri_runs` row locked until it commits, so on PostgreSQL too the
+//! lease cannot move, and the run cannot be deleted, between the check and
+//! the commit. A blob is not a run's own row, so storing one checks the lease
+//! first and takes no lock.
 //!
 //! # Appends
 //!
-//! One `BEGIN IMMEDIATE` transaction per batch. A record at a seq below the
-//! log's head must equal the stored record as a JSON value, and is then
-//! accepted without a second insert (a lost-reply retry is safe). A different
-//! record at a taken seq, or a seq past the head, is `Conflict`, and the
-//! batch stores nothing. A committed transaction is durable past a process
-//! crash: Fabro's pool runs SQLite in WAL mode with `synchronous = NORMAL`.
+//! One write transaction per batch, one at a time per run. A record at a seq
+//! below the log's head must equal the stored record as a JSON value, and is
+//! then accepted without a second insert (a lost-reply retry is safe). A
+//! different record at a taken seq, or a seq past the head, is `Conflict`,
+//! and the batch stores nothing. A committed transaction is durable past a
+//! process crash: Fabro runs SQLite in WAL mode with `synchronous = NORMAL`.
+//!
+//! # Lock order
+//!
+//! A view pass and a deletion take `LockScope::Run` first, then any row. The
+//! store takes only the `petri_runs` row, so an append never waits for a view
+//! pass to commit.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -59,7 +69,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, mem, ptr};
 
-use fabro_db::DbPool;
+use fabro_db::reject_nul;
 use fabro_store::BlobStore;
 use fabro_types::BlobHash;
 use fabro_util::sync;
@@ -67,7 +77,7 @@ use petri_store::{
     Access, Digest, ExecutionId, LogId, OwnerId, Record, RunKey, RunLogs, RunStore, StoreError,
 };
 use serde_json::Value;
-use sqlx::{Executor, Sqlite};
+use sqly::{Database, Lock, Row, Transaction};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -93,42 +103,36 @@ pub fn parse_log_id(text: &str) -> Option<LogId> {
     }
 }
 
-/// Petri's run store over Fabro's SQLite database.
-pub struct SqliteRunStore {
+/// Petri's run store over Fabro's database.
+pub struct SqlRunStore {
     shared: Arc<Shared>,
 }
 
-impl fmt::Debug for SqliteRunStore {
+impl fmt::Debug for SqlRunStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SqliteRunStore")
-            .field("database", &self.shared.database)
-            .finish_non_exhaustive()
+        f.debug_struct("SqlRunStore").finish_non_exhaustive()
     }
 }
 
 /// What the store and every handle it opens share.
 struct Shared {
-    pool:     DbPool,
+    db:       Database,
     blobs:    BlobStore,
-    /// The database file, for locators.
-    database: String,
     /// The writer handle alive in this process per run, so a same-owner
     /// reopen shares it and the lease lasts while any handle does.
-    live:     Mutex<HashMap<RunKey, Weak<SqliteRunLogs>>>,
+    live:     Mutex<HashMap<RunKey, Weak<SqlRunLogs>>>,
     /// The releases dropped handles spawned, awaited before the next open.
     releases: Mutex<Vec<JoinHandle<()>>>,
 }
 
-impl SqliteRunStore {
-    /// A store over a pool whose migrations have run.
+impl SqlRunStore {
+    /// A store over a migrated database.
     #[must_use]
-    pub fn new(pool: DbPool) -> Self {
-        let database = pool.connect_options().get_filename().display().to_string();
+    pub fn new(db: Database) -> Self {
         Self {
             shared: Arc::new(Shared {
-                blobs: BlobStore::new(pool.clone()),
-                pool,
-                database,
+                blobs: BlobStore::new(db.clone()),
+                db,
                 live: Mutex::default(),
                 releases: Mutex::default(),
             }),
@@ -141,15 +145,16 @@ impl SqliteRunStore {
     /// run. `NotFound` when the store does not hold the key.
     pub async fn release_lease(&self, key: &RunKey) -> Result<(), StoreError> {
         self.shared.drain_releases().await;
-        let result = sqlx::query(
-            "UPDATE petri_runs SET owner_id = NULL, acquired_at_ms = NULL WHERE run_id = ?",
-        )
-        .bind(key.as_str())
-        .execute(&self.shared.pool)
-        .await
-        .map_err(|cause| self.shared.backend(key, "release the run's lease", cause))?;
+        let result = self
+            .shared
+            .db
+            .query("UPDATE petri_runs SET owner_id = NULL, acquired_at_ms = NULL WHERE run_id = $1")
+            .bind(key.as_str())
+            .execute()
+            .await
+            .map_err(|cause| Shared::backend(key, "release the run's lease", cause))?;
         if result.rows_affected() == 0 {
-            return Err(self.shared.not_found(key));
+            return Err(Shared::not_found(key));
         }
         sync::lock(&self.shared.live).remove(key);
         debug!(run_id = %key, "Petri run lease released from outside");
@@ -160,14 +165,13 @@ impl SqliteRunStore {
     /// the store does not hold the key.
     pub async fn owner(&self, key: &RunKey) -> Result<Option<OwnerId>, StoreError> {
         self.shared.drain_releases().await;
-        let holder: Option<Option<String>> =
-            sqlx::query_scalar("SELECT owner_id FROM petri_runs WHERE run_id = ?")
-                .bind(key.as_str())
-                .fetch_optional(&self.shared.pool)
-                .await
-                .map_err(|cause| self.shared.backend(key, "read the run's lease", cause))?;
+        let holder = self
+            .shared
+            .read_owner(key)
+            .await
+            .map_err(|cause| Shared::backend(key, "read the run's lease", cause))?;
         match holder {
-            None => Err(self.shared.not_found(key)),
+            None => Err(Shared::not_found(key)),
             Some(holder) => Ok(holder.map(OwnerId::new)),
         }
     }
@@ -181,7 +185,7 @@ impl SqliteRunStore {
         {
             return handle;
         }
-        let handle = Arc::new(SqliteRunLogs {
+        let handle = Arc::new(SqlRunLogs {
             shared: self.shared.clone(),
             key:    key.clone(),
             owner:  Some(owner),
@@ -192,23 +196,22 @@ impl SqliteRunStore {
 }
 
 impl Shared {
-    fn locator(&self, key: &RunKey) -> String {
-        format!("sqlite database {}, run `{key}`", self.database)
+    fn locator(key: &RunKey) -> String {
+        format!("Fabro database, run `{key}`")
     }
 
     fn backend(
-        &self,
         key: &RunKey,
         action: &'static str,
         cause: impl Into<Box<dyn Error + Send + Sync>>,
     ) -> StoreError {
-        StoreError::backend(self.locator(key), action, cause)
+        StoreError::backend(Self::locator(key), action, cause)
     }
 
-    fn not_found(&self, key: &RunKey) -> StoreError {
+    fn not_found(key: &RunKey) -> StoreError {
         StoreError::NotFound {
             key:     key.clone(),
-            locator: self.locator(key),
+            locator: Self::locator(key),
         }
     }
 
@@ -222,25 +225,38 @@ impl Shared {
         }
     }
 
+    /// Who holds the lease of `key`: `None` when the store does not hold the
+    /// run.
+    async fn read_owner(&self, key: &RunKey) -> sqly::Result<Option<Option<String>>> {
+        self.db
+            .query(SELECT_OWNER)
+            .bind(key.as_str())
+            .fetch_optional()
+            .await?
+            .map(|row| row.try_get("owner_id"))
+            .transpose()
+    }
+
     /// Take the lease of an existing run for `owner`, or share it when the
     /// same owner holds it.
     async fn take_lease(&self, key: &RunKey, owner: &OwnerId) -> Result<(), StoreError> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|cause| self.backend(key, "take the run's lease", cause))?;
-        let holder: Option<Option<String>> =
-            sqlx::query_scalar("SELECT owner_id FROM petri_runs WHERE run_id = ?")
-                .bind(key.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|cause| self.backend(key, "take the run's lease", cause))?;
-        match holder {
-            None => return Err(self.not_found(key)),
+        let action = "take the run's lease";
+        let mut tx = self.begin(key, action).await?;
+        let taken = Self::take_lease_in(&mut tx, key, owner).await;
+        Self::end(tx, key, action, taken).await
+    }
+
+    async fn take_lease_in(
+        tx: &mut Transaction,
+        key: &RunKey,
+        owner: &OwnerId,
+    ) -> Result<(), StoreError> {
+        let backend = |cause| Self::backend(key, "take the run's lease", cause);
+        match lock_owner(tx, key).await.map_err(backend)? {
+            None => return Err(Self::not_found(key)),
             Some(Some(holder)) if holder != owner.as_str() => {
                 return Err(StoreError::Leased {
-                    locator: self.locator(key),
+                    locator: Self::locator(key),
                     owner:   OwnerId::new(holder),
                 });
             }
@@ -248,57 +264,63 @@ impl Shared {
                 debug!(run_id = %key, owner = %owner, "Petri run lease shared with its holder");
             }
             Some(None) => {
-                sqlx::query(
-                    "UPDATE petri_runs SET owner_id = ?, acquired_at_ms = ? WHERE run_id = ?",
+                tx.query(
+                    "UPDATE petri_runs SET owner_id = $1, acquired_at_ms = $2 WHERE run_id = $3",
                 )
                 .bind(owner.as_str())
                 .bind(now_ms())
                 .bind(key.as_str())
-                .execute(&mut *tx)
+                .execute()
                 .await
-                .map_err(|cause| self.backend(key, "take the run's lease", cause))?;
+                .map_err(backend)?;
                 debug!(run_id = %key, owner = %owner, "Petri run lease taken");
             }
         }
-        tx.commit()
-            .await
-            .map_err(|cause| self.backend(key, "take the run's lease", cause))
+        Ok(())
     }
 
-    /// Whether `owner` still holds the lease of `key`, read through
-    /// `executor` so a write's check sits in the write's own transaction.
-    async fn check_owner<'c, E>(
-        &self,
-        executor: E,
+    async fn begin(&self, key: &RunKey, action: &'static str) -> Result<Transaction, StoreError> {
+        self.db
+            .begin_write()
+            .await
+            .map_err(|cause| Self::backend(key, action, cause))
+    }
+
+    /// Commit `tx` when its work succeeded, and roll it back when it was
+    /// refused: dropping a transaction would close its connection.
+    async fn end(
+        tx: Transaction,
         key: &RunKey,
-        owner: &OwnerId,
-    ) -> Result<(), StoreError>
-    where
-        E: Executor<'c, Database = Sqlite>,
-    {
-        let holder: Option<Option<String>> =
-            sqlx::query_scalar("SELECT owner_id FROM petri_runs WHERE run_id = ?")
-                .bind(key.as_str())
-                .fetch_optional(executor)
+        action: &'static str,
+        work: Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        match work {
+            Ok(()) => tx
+                .commit()
                 .await
-                .map_err(|cause| self.backend(key, "check the run's lease", cause))?;
-        match holder {
-            Some(Some(holder)) if holder == owner.as_str() => Ok(()),
-            _ => Err(StoreError::StaleOwner),
+                .map_err(|cause| Self::backend(key, action, cause)),
+            Err(refused) => {
+                if let Err(error) = tx.rollback().await {
+                    debug!(run_id = %key, error = %error, "Petri run store rollback failed");
+                }
+                Err(refused)
+            }
         }
     }
 
     /// End the lease of `key` when `owner` still holds it: what a dropped
     /// handle does. A lease that already moved is left alone.
     async fn release_owner(&self, key: &RunKey, owner: &OwnerId) {
-        let released = sqlx::query(
-            "UPDATE petri_runs SET owner_id = NULL, acquired_at_ms = NULL \
-             WHERE run_id = ? AND owner_id = ?",
-        )
-        .bind(key.as_str())
-        .bind(owner.as_str())
-        .execute(&self.pool)
-        .await;
+        let released = self
+            .db
+            .query(
+                "UPDATE petri_runs SET owner_id = NULL, acquired_at_ms = NULL WHERE run_id = $1 \
+                 AND owner_id = $2",
+            )
+            .bind(key.as_str())
+            .bind(owner.as_str())
+            .execute()
+            .await;
         match released {
             Ok(result) if result.rows_affected() == 1 => {
                 debug!(run_id = %key, owner = %owner, "Petri run lease released at drop");
@@ -318,29 +340,57 @@ impl Shared {
     }
 }
 
+const SELECT_OWNER: &str = "SELECT owner_id FROM petri_runs WHERE run_id = $1";
+
+/// Lock the run's `petri_runs` row until `tx` ends and read who holds its
+/// lease: `None` when the store does not hold the run. The read follows the
+/// lock, so it sees what the transaction the lock waited for committed.
+async fn lock_owner(tx: &mut Transaction, key: &RunKey) -> sqly::Result<Option<Option<String>>> {
+    if !tx
+        .lock(Lock::row("petri_runs").key("run_id", key.as_str()))
+        .await?
+    {
+        return Ok(None);
+    }
+    tx.query(SELECT_OWNER)
+        .bind(key.as_str())
+        .fetch_one()
+        .await?
+        .try_get("owner_id")
+        .map(Some)
+}
+
 #[async_trait::async_trait]
-impl RunStore for SqliteRunStore {
+impl RunStore for SqlRunStore {
     async fn open(&self, key: &RunKey, access: Access) -> Result<Arc<dyn RunLogs>, StoreError> {
         let shared = &self.shared;
+        reject_nul("run_id", key.as_str())
+            .and_then(|()| match access.owner() {
+                Some(owner) => reject_nul("owner_id", owner.as_str()),
+                None => Ok(()),
+            })
+            .map_err(|cause| Shared::backend(key, "open the run", cause))?;
         shared.drain_releases().await;
         match access {
             Access::Create { owner } => {
                 let now = now_ms();
-                let result = sqlx::query(
-                    "INSERT INTO petri_runs (run_id, created_at_ms, owner_id, acquired_at_ms) \
-                     VALUES (?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING",
-                )
-                .bind(key.as_str())
-                .bind(now)
-                .bind(owner.as_str())
-                .bind(now)
-                .execute(&shared.pool)
-                .await
-                .map_err(|cause| shared.backend(key, "create the run", cause))?;
+                let result = shared
+                    .db
+                    .query(
+                        "INSERT INTO petri_runs (run_id, created_at_ms, owner_id, acquired_at_ms) \
+                         VALUES ($1, $2, $3, $4) ON CONFLICT(run_id) DO NOTHING",
+                    )
+                    .bind(key.as_str())
+                    .bind(now)
+                    .bind(owner.as_str())
+                    .bind(now)
+                    .execute()
+                    .await
+                    .map_err(|cause| Shared::backend(key, "create the run", cause))?;
                 if result.rows_affected() == 0 {
                     return Err(StoreError::Exists {
                         key:     key.clone(),
-                        locator: shared.locator(key),
+                        locator: Shared::locator(key),
                     });
                 }
                 debug!(run_id = %key, owner = %owner, "Petri run created");
@@ -351,16 +401,14 @@ impl RunStore for SqliteRunStore {
                 Ok(self.writer(key, owner))
             }
             Access::Read => {
-                let exists: bool =
-                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM petri_runs WHERE run_id = ?)")
-                        .bind(key.as_str())
-                        .fetch_one(&shared.pool)
-                        .await
-                        .map_err(|cause| shared.backend(key, "open the run", cause))?;
-                if !exists {
-                    return Err(shared.not_found(key));
+                let holder = shared
+                    .read_owner(key)
+                    .await
+                    .map_err(|cause| Shared::backend(key, "open the run", cause))?;
+                if holder.is_none() {
+                    return Err(Shared::not_found(key));
                 }
-                Ok(Arc::new(SqliteRunLogs {
+                Ok(Arc::new(SqlRunLogs {
                     shared: shared.clone(),
                     key:    key.clone(),
                     owner:  None,
@@ -372,13 +420,13 @@ impl RunStore for SqliteRunStore {
 
 /// One run in the database, opened. A writer handle carries the owner it
 /// was opened with; a reader handle refuses every mutation.
-struct SqliteRunLogs {
+struct SqlRunLogs {
     shared: Arc<Shared>,
     key:    RunKey,
     owner:  Option<OwnerId>,
 }
 
-impl SqliteRunLogs {
+impl SqlRunLogs {
     fn owner(&self) -> Result<&OwnerId, StoreError> {
         self.owner.as_ref().ok_or(StoreError::ReadOnly)
     }
@@ -388,23 +436,102 @@ impl SqliteRunLogs {
         action: &'static str,
         cause: impl Into<Box<dyn Error + Send + Sync>>,
     ) -> StoreError {
-        self.shared.backend(&self.key, action, cause)
+        Shared::backend(&self.key, action, cause)
     }
 
-    /// A stored `record_json` back into the record it was.
-    fn decode(&self, json: &str) -> Result<Record, StoreError> {
-        let value: Value = serde_json::from_str(json)
+    /// A row's `record_json` back into the record it was.
+    fn record_of(&self, row: &Row) -> Result<Record, StoreError> {
+        let json: String = row
+            .try_get("record_json")
+            .map_err(|cause| self.backend("read a stored record", cause))?;
+        let value: Value = serde_json::from_str(&json)
             .map_err(|cause| self.backend("decode a stored record", cause))?;
         Record::from_value(value).map_err(|cause| self.backend("decode a stored record", cause))
     }
 
-    /// A seq as SQLite stores it.
+    /// A seq as the database stores it.
     fn column(&self, value: u64) -> Result<i64, StoreError> {
         i64::try_from(value).map_err(|cause| self.backend("encode a record", cause))
     }
+
+    /// The append itself, in the transaction [`RunLogs::append`] ends.
+    async fn append_in(
+        &self,
+        tx: &mut Transaction,
+        owner: &OwnerId,
+        log: &LogId,
+        records: &[Record],
+    ) -> Result<(), StoreError> {
+        let holder = lock_owner(tx, &self.key)
+            .await
+            .map_err(|cause| self.backend("check the run's lease", cause))?;
+        if holder.flatten().as_deref() != Some(owner.as_str()) {
+            return Err(StoreError::StaleOwner);
+        }
+        let log_text = log_id_text(log);
+        let head: i64 = tx
+            .query(
+                "SELECT COALESCE(MAX(seq) + 1, 0) AS head FROM petri_records WHERE run_id = $1 AND \
+                 log = $2",
+            )
+            .bind(self.key.as_str())
+            .bind(&log_text)
+            .fetch_one()
+            .await
+            .and_then(|row| row.try_get("head"))
+            .map_err(|cause| self.backend("read the log's head", cause))?;
+        let mut next =
+            u64::try_from(head).map_err(|cause| self.backend("read the log's head", cause))?;
+        for record in records {
+            let conflict = || StoreError::Conflict {
+                log: *log,
+                seq: record.seq,
+            };
+            if record.seq < next {
+                let stored = tx
+                    .query(
+                        "SELECT record_json FROM petri_records WHERE run_id = $1 AND log = $2 AND \
+                         seq = $3",
+                    )
+                    .bind(self.key.as_str())
+                    .bind(&log_text)
+                    .bind(self.column(record.seq)?)
+                    .fetch_optional()
+                    .await
+                    .map_err(|cause| self.backend("read a stored record", cause))?;
+                let same = match stored {
+                    Some(row) => self.record_of(&row)? == *record,
+                    None => false,
+                };
+                if same {
+                    continue;
+                }
+                return Err(conflict());
+            }
+            if record.seq != next {
+                return Err(conflict());
+            }
+            let json = serde_json::to_string(&record.record)
+                .map_err(|cause| self.backend("encode a record", cause))?;
+            tx.query(
+                "INSERT INTO petri_records (run_id, log, seq, recorded_at, record_json) VALUES \
+                 ($1, $2, $3, $4, $5)",
+            )
+            .bind(self.key.as_str())
+            .bind(&log_text)
+            .bind(self.column(record.seq)?)
+            .bind(self.column(record.recorded_at)?)
+            .bind(json)
+            .execute()
+            .await
+            .map_err(|cause| self.backend("append a record", cause))?;
+            next += 1;
+        }
+        Ok(())
+    }
 }
 
-impl Drop for SqliteRunLogs {
+impl Drop for SqlRunLogs {
     fn drop(&mut self) {
         let Some(owner) = self.owner.clone() else {
             return;
@@ -440,77 +567,16 @@ impl Drop for SqliteRunLogs {
 }
 
 #[async_trait::async_trait]
-impl RunLogs for SqliteRunLogs {
+impl RunLogs for SqlRunLogs {
     fn locator(&self) -> String {
-        self.shared.locator(&self.key)
+        Shared::locator(&self.key)
     }
 
     async fn append(&self, log: &LogId, records: &[Record]) -> Result<(), StoreError> {
         let owner = self.owner()?;
-        let mut tx = self
-            .shared
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|cause| self.backend("begin an append", cause))?;
-        self.shared.check_owner(&mut *tx, &self.key, owner).await?;
-        let log_text = log_id_text(log);
-        let head: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(seq) + 1, 0) FROM petri_records WHERE run_id = ? AND log = ?",
-        )
-        .bind(self.key.as_str())
-        .bind(&log_text)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|cause| self.backend("read the log's head", cause))?;
-        let mut next =
-            u64::try_from(head).map_err(|cause| self.backend("read the log's head", cause))?;
-        for record in records {
-            let conflict = || StoreError::Conflict {
-                log: *log,
-                seq: record.seq,
-            };
-            if record.seq < next {
-                let stored: Option<String> = sqlx::query_scalar(
-                    "SELECT record_json FROM petri_records WHERE run_id = ? AND log = ? AND seq = ?",
-                )
-                .bind(self.key.as_str())
-                .bind(&log_text)
-                .bind(self.column(record.seq)?)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|cause| self.backend("read a stored record", cause))?;
-                let same = match stored {
-                    Some(json) => self.decode(&json)? == *record,
-                    None => false,
-                };
-                if same {
-                    continue;
-                }
-                return Err(conflict());
-            }
-            if record.seq != next {
-                return Err(conflict());
-            }
-            let json = serde_json::to_string(&record.record)
-                .map_err(|cause| self.backend("encode a record", cause))?;
-            sqlx::query(
-                "INSERT INTO petri_records (run_id, log, seq, recorded_at, record_json) \
-                 VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(self.key.as_str())
-            .bind(&log_text)
-            .bind(self.column(record.seq)?)
-            .bind(self.column(record.recorded_at)?)
-            .bind(json)
-            .execute(&mut *tx)
-            .await
-            .map_err(|cause| self.backend("append a record", cause))?;
-            next += 1;
-        }
-        tx.commit()
-            .await
-            .map_err(|cause| self.backend("commit an append", cause))
+        let mut tx = self.shared.begin(&self.key, "begin an append").await?;
+        let appended = self.append_in(&mut tx, owner, log, records).await;
+        Shared::end(tx, &self.key, "commit an append", appended).await
     }
 
     async fn read(&self, log: &LogId) -> Result<Vec<Record>, StoreError> {
@@ -518,24 +584,32 @@ impl RunLogs for SqliteRunLogs {
     }
 
     async fn read_from(&self, log: &LogId, seq: u64) -> Result<Vec<Record>, StoreError> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT record_json FROM petri_records WHERE run_id = ? AND log = ? AND seq >= ? ORDER \
-             BY seq",
-        )
-        .bind(self.key.as_str())
-        .bind(log_id_text(log))
-        .bind(i64::try_from(seq).unwrap_or(i64::MAX))
-        .fetch_all(&self.shared.pool)
-        .await
-        .map_err(|cause| self.backend("read a log", cause))?;
-        rows.iter().map(|json| self.decode(json)).collect()
+        let rows = self
+            .shared
+            .db
+            .query(
+                "SELECT record_json FROM petri_records WHERE run_id = $1 AND log = $2 AND seq >= \
+                 $3 ORDER BY seq",
+            )
+            .bind(self.key.as_str())
+            .bind(log_id_text(log))
+            .bind(i64::try_from(seq).unwrap_or(i64::MAX))
+            .fetch_all()
+            .await
+            .map_err(|cause| self.backend("read a log", cause))?;
+        rows.iter().map(|row| self.record_of(row)).collect()
     }
 
     async fn put_blob(&self, bytes: &[u8]) -> Result<Digest, StoreError> {
         let owner = self.owner()?;
-        self.shared
-            .check_owner(&self.shared.pool, &self.key, owner)
-            .await?;
+        let holder = self
+            .shared
+            .read_owner(&self.key)
+            .await
+            .map_err(|cause| self.backend("check the run's lease", cause))?;
+        if holder.flatten().as_deref() != Some(owner.as_str()) {
+            return Err(StoreError::StaleOwner);
+        }
         self.shared
             .blobs
             .write(bytes)
@@ -559,7 +633,7 @@ impl RunLogs for SqliteRunLogs {
     }
 }
 
-/// Milliseconds since the Unix epoch, as SQLite stores them.
+/// Milliseconds since the Unix epoch, as the database stores them.
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

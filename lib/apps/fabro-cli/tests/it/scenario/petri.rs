@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use fabro_client::ServerTarget;
 use fabro_config::daemon::ServerDaemon;
 use fabro_config::{RuntimeDirectory, Storage, envfile};
-use fabro_petri::SqliteRunStore;
+use fabro_petri::SqlRunStore;
 use fabro_petri::checkpoint::CheckpointKey;
 use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::petri::RunKey;
@@ -235,11 +235,11 @@ impl RunningServer {
 
     /// Petri's store over the server's database, read beside the server:
     /// what `petri inspect` would see.
-    pub(super) async fn petri_store(&self) -> SqliteRunStore {
+    pub(super) async fn petri_store(&self) -> SqlRunStore {
         let database = fabro_db::Database::connect(Storage::new(&self.storage_dir).sqlite_path())
             .await
             .expect("the server database opens");
-        SqliteRunStore::new(database.clone_pool())
+        SqlRunStore::new(database.sqly().clone())
     }
 
     /// The run's platform records in the server's database.

@@ -1,6 +1,6 @@
 //! Petri's run store as a run's worker process reaches it: the Petri store
 //! crate's `RunStore` and `RunLogs` over the Fabro server's API, with the
-//! worker's token. The server side is [`SqliteRunStore`](crate::SqliteRunStore)
+//! worker's token. The server side is [`SqlRunStore`](crate::SqlRunStore)
 //! behind the `/api/v1/runs/{id}/petri/*` endpoints, so the lease and the
 //! `(log, seq)` rule are the store's: this layer carries requests and maps
 //! replies.

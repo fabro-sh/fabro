@@ -7,12 +7,13 @@ mod support;
 
 use std::sync::Arc;
 
-use fabro_petri::SqliteRunStore;
+use fabro_db::test_support::TestDatabase;
+use fabro_petri::SqlRunStore;
 use fabro_petri::blobs::Blobs;
 use fabro_petri::check::Launch;
 use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::runtime::RuntimeSpec;
-use fabro_store::{BlobStore, test_support};
+use fabro_store::BlobStore;
 use fabro_types::BlobHash;
 use petri_attractor_steps::blobs::{BLOB_REF_PREFIX, OFFLOAD_THRESHOLD, parse_blob_ref};
 use support::{SETTINGS, Silent, admit, all_records, no_questions, run_request};
@@ -37,12 +38,9 @@ fn workflow(lines: usize) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_output_round_trips_through_the_blob_table() {
     let root = tempfile::tempdir().expect("a temp dir");
-    let pool = test_support::in_memory_pool_with(&[
-        fabro_db::BLOBS_MIGRATION_SQL,
-        fabro_db::PETRI_RECORDS_MIGRATION_SQL,
-    ]);
-    let store = Arc::new(SqliteRunStore::new(pool.clone()));
-    let blobs = Arc::new(BlobStore::new(pool.clone()));
+    let db = TestDatabase::new().await;
+    let store = Arc::new(SqlRunStore::new((*db).clone()));
+    let blobs = Arc::new(BlobStore::new((*db).clone()));
     let lines = OFFLOAD_THRESHOLD / (LINE.len() + 1) + 512;
     let expected = format!("{LINE}\n").repeat(lines);
     let workflow = workflow(lines);
@@ -94,9 +92,11 @@ async fn a_large_output_round_trips_through_the_blob_table() {
         "the blob is the output byte for byte"
     );
     assert_eq!(BlobHash::new(&bytes), hash, "content-addressed");
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blobs")
-        .fetch_one(&pool)
+    let count: i64 = db
+        .query("SELECT COUNT(*) AS blobs FROM blobs")
+        .fetch_one()
         .await
+        .and_then(|row| row.try_get("blobs"))
         .expect("the blob table counts");
     assert!(count >= 1, "the blob is a row of Fabro's table");
     // The run directory's own store was not used: nothing under it holds

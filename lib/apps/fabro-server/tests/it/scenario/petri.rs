@@ -24,11 +24,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::petri::{Access, OwnerId, RunKey, RunStore as _};
-use fabro_petri::{SqliteRunStore, test_support};
+use fabro_petri::{SqlRunStore, test_support};
 use fabro_server::server::AppState;
 use fabro_server::test_support::{
-    TestAppStateBuilder, llm_overlay_with_provider_base_url, test_app_db_pool,
-    test_register_workflow_version,
+    TestAppStateBuilder, llm_overlay_with_provider_base_url, test_register_workflow_version,
 };
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{PlatformRecord, PlatformRecordKind, PlatformRecordStore};
@@ -143,8 +142,7 @@ fn hello_files() -> [(&'static str, String); 2] {
 /// The run's record in Petri's store, read through the same database the
 /// server wrote it to.
 async fn petri_outcome(state: &AppState, run_id: &str) -> engine::RunOutcome {
-    let store = SqliteRunStore::new(test_app_db_pool(state));
-    engine::outcome_of(&store, run_id)
+    engine::outcome_of(state.test_petri_run_store(), run_id)
         .await
         .expect("the run's Petri record inspects")
 }
@@ -788,7 +786,7 @@ async fn deleting_a_run_prunes_its_host_workspace_through_petri() {
 }
 
 /// Wait until no owner holds the run's lease.
-async fn wait_for_free_lease(store: &SqliteRunStore, key: &RunKey) {
+async fn wait_for_free_lease(store: &SqlRunStore, key: &RunKey) {
     for _ in 0..500 {
         if store.owner(key).await.expect("reads the lease").is_none() {
             return;
