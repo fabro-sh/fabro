@@ -8,7 +8,7 @@ use fabro_config::{
     EnvironmentDockerfileLayer, EnvironmentImageLayer, EnvironmentLayer, EnvironmentLifecycleLayer,
     EnvironmentNetworkLayer, EnvironmentResourcesLayer, MergeMap, StickyMap,
 };
-use fabro_db::{NulCharacter, reject_nul};
+use fabro_db::NulCharacter;
 use fabro_types::settings::run::{DockerfileSource, EnvironmentSettings};
 use fabro_types::settings::{Duration, InterpString, Size};
 use fabro_types::{BundledProvider, SandboxProviderKind};
@@ -449,24 +449,24 @@ async fn revision_mismatch_error(
 fn reject_nul_text(environment: &Environment) -> Result<(), NulCharacter> {
     let settings = &environment.settings;
     if let Some(cwd) = &settings.cwd {
-        reject_nul("cwd", cwd)?;
+        fabro_db::reject_nul("cwd", cwd)?;
     }
     if let Some(docker) = &settings.image.docker {
-        reject_nul("image.docker", docker)?;
+        fabro_db::reject_nul("image.docker", docker)?;
     }
     if let Some(DockerfileSource::Inline(dockerfile)) = &settings.image.dockerfile {
-        reject_nul("image.dockerfile", dockerfile)?;
+        fabro_db::reject_nul("image.dockerfile", dockerfile)?;
     }
     for allow in &settings.network.allow {
-        reject_nul("network.allow", allow)?;
+        fabro_db::reject_nul("network.allow", allow)?;
     }
     for (key, value) in &settings.labels {
-        reject_nul("labels", key)?;
-        reject_nul("labels", value)?;
+        fabro_db::reject_nul("labels", key)?;
+        fabro_db::reject_nul("labels", value)?;
     }
     for (key, value) in &settings.env {
-        reject_nul("env", key)?;
-        reject_nul("env", &value.as_source())?;
+        fabro_db::reject_nul("env", key)?;
+        fabro_db::reject_nul("env", &value.as_source())?;
     }
     Ok(())
 }
