@@ -29,7 +29,7 @@ use fabro_petri::runtime::RuntimeSpec;
 use fabro_petri::{SqliteRunStore, providers, test_support as petri_support};
 use fabro_store::platform_records::{
     CheckpointRecord, PlatformRecord, PlatformRecordStore, RunCreatedRecord, RunDiffRecord,
-    RunLifecycleKind, RunLifecycleRecord,
+    RunLifecycleKind, RunLifecycleRecord, RunTitleRecord, StagePosition,
 };
 use fabro_store::{BlobStore, RunSummaryStore, test_support};
 use fabro_types::{
@@ -1027,6 +1027,99 @@ async fn committed_pass(projector: &Projector, run_id: RunId) -> projector::Pass
             return report;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reordered_checkpoints_stream_once_across_retry_and_restart() {
+    let scenario = command_scenario().await;
+    run_unobserved(&scenario).await;
+    let id = scenario.run_id;
+    let rows = petri_rows(&scenario.db, id).await;
+    let db = copy_run_without_records(&scenario.db, id).await;
+    let ordered = in_recorded_order(&rows, &db, id).await;
+    let mut finishes = ordered
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.0 == "execution 0")
+        .filter_map(|(index, row)| {
+            let record = serde_json::from_str::<serde_json::Value>(&row.3).unwrap();
+            let body = &record["body"];
+            (body["event"] == "step.finished").then(|| (index, body["firing"].as_u64().unwrap()))
+        });
+    let (_, start) = finishes.next().expect("start finishes");
+    let (command_finish, command) = finishes.next().expect("command finishes");
+    let (_, exit) = finishes.next().expect("exit finishes");
+    let (prefix, suffix) = ordered.split_at(command_finish + 1);
+    for row in prefix {
+        insert_petri_row(&db, id, row).await;
+    }
+
+    // The start checkpoint moves before the command checkpoint. The exit
+    // checkpoint holds itself and the title until the exit finishes.
+    let platform = db.platform_records();
+    for firing in [command, start, exit] {
+        let checkpoint = PlatformRecord::Checkpoint(CheckpointRecord {
+            execution: 0,
+            firing,
+            attempt: Some(1),
+            workspace: None,
+            git_commit_sha: Some(format!("commit-{firing}")),
+            diff_summary: None,
+            patch_blob: None,
+            operation: None,
+        });
+        platform
+            .append(
+                &id,
+                &checkpoint,
+                Some(StagePosition {
+                    execution: 0,
+                    firing,
+                }),
+            )
+            .await
+            .unwrap();
+    }
+    let title = PlatformRecord::RunTitle(RunTitleRecord {
+        title: "last".into(),
+    });
+    platform.append(&id, &title, None).await.unwrap();
+
+    let projector = db.projector();
+    projector.fail_before_view();
+    assert!(matches!(
+        projector.project_run(id).await,
+        Err(projector::ProjectError::Injected)
+    ));
+    assert!(
+        petri_support::stored_stream(&db.views, id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let pass = committed_pass(&projector, id).await;
+    let (positions, tail) = petri_support::stored_positions(&db.views, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(positions.platform_seq, 6);
+    assert_eq!(pass.stream_seq, tail);
+    assert_eq!(committed_pass(&projector, id).await.stream_seq, tail);
+    let restarted = db.projector();
+    assert_eq!(committed_pass(&restarted, id).await.stream_seq, tail);
+
+    for row in suffix {
+        insert_petri_row(&db, id, row).await;
+    }
+    committed_pass(&restarted, id).await;
+    let stream = petri_support::stored_stream(&db.views, id).await.unwrap();
+    let ids: Vec<_> = stream
+        .iter()
+        .filter(|(_, kind, _)| kind == "platform")
+        .map(|(_, _, id)| id.as_str())
+        .collect();
+    assert_eq!(ids, ["1", "2", "3", "4", "6", "5", "7", "8"]);
+    assert_view_equals_rebuild(&db, id).await;
 }
 
 /// The records land in batches and a pass follows each: every pass feeds

@@ -144,7 +144,8 @@ mod tests {
     use petri_runtime::ir::{Attempt, FiringId, NodeId, Outcome, Status};
 
     use super::*;
-    use crate::projector::stream;
+    use crate::projection::RunView;
+    use crate::projector::{Positions, stream};
 
     /// A firing's engine event at `seq`, recorded at `at`.
     fn engine_event(seq: u64, firing: u64, at: u64, body: Event) -> RunEvent {
@@ -303,6 +304,33 @@ mod tests {
             "execution 0/14/0",
             "platform 2",
         ]);
+    }
+
+    #[test]
+    fn the_platform_cursor_tracks_the_consumed_prefix_in_firing_order() {
+        let events = [finished(10, 1, 100), finished(11, 2, 101)];
+        let records = [
+            checkpoint(25, 2, 110),
+            checkpoint(26, 2, 111),
+            checkpoint(27, 2, 112),
+            checkpoint(28, 1, 113),
+            checkpoint(29, 3, 114),
+            checkpoint(30, 2, 115),
+        ];
+        let (items, held) = order_items(&events, &records, &BTreeSet::new(), false);
+        assert_eq!(held, 2);
+        assert_eq!(names(&items), vec![
+            "execution 0/10/0",
+            "platform 28",
+            "execution 0/11/0",
+            "platform 25",
+            "platform 26",
+            "platform 27",
+        ]);
+        let mut positions = Positions::default();
+        let mut view = RunView::new();
+        stream::stream_rows(&items, &mut view, &mut positions, &mut 0).unwrap();
+        assert_eq!(positions.platform_seq, 28);
     }
 
     /// A record whose firing has no finish yet, in the stream or in the pass,
