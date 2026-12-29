@@ -257,7 +257,7 @@ jobs:
             fabro-petri
             fabro-environment
             fabro-store
-            # fabro-mcp-store
+            fabro-mcp-store
             fabro-variable
             # fabro-vault
           )

@@ -141,7 +141,7 @@ async fn persisted_mcp_server(db_path: &Path, id: &str) -> Option<McpServerDefin
     let database = Database::connect(db_path)
         .await
         .expect("persisted MCP server database should connect");
-    let store = McpServerStore::load(database.clone_pool())
+    let store = McpServerStore::load(database.sqly().clone())
         .await
         .expect("persisted MCP server store should load");
     store.get(&McpServerId::new(id).expect("fixture MCP server id should be valid"))
@@ -599,6 +599,33 @@ async fn empty_transport_command_is_unprocessable() {
         "POST /api/v1/mcp-servers empty transport command",
     )
     .await;
+}
+
+#[tokio::test]
+async fn nul_in_transport_command_is_unprocessable() {
+    let (app, _temp_dir, _mcp_dir) = mcp_server_app_with_host_processes(true);
+    let mut body = mcp_server_body("local", "Local");
+    body["transport"] = json!({
+        "type": "stdio",
+        "command": ["server\u{0}"],
+        "env": {}
+    });
+
+    let response = app
+        .oneshot(json_request(Method::POST, "/mcp-servers", &body))
+        .await
+        .expect("NUL transport command create should respond");
+
+    let body = response_json(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "POST /api/v1/mcp-servers NUL transport command",
+    )
+    .await;
+    assert_eq!(
+        body["errors"][0]["detail"],
+        "command contains a NUL character"
+    );
 }
 
 #[tokio::test]

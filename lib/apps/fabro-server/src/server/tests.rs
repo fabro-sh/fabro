@@ -121,7 +121,7 @@ fn test_environment_store(
 fn test_mcp_server_store() -> (tempfile::TempDir, McpServerStore) {
     let temp = tempfile::tempdir().expect("MCP server store tempdir should be created");
     let db_path = temp.path().join("fabro.sqlite3");
-    let pool = std::thread::spawn(move || {
+    let db = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -134,14 +134,14 @@ fn test_mcp_server_store() -> (tempfile::TempDir, McpServerStore) {
                 .migrate()
                 .await
                 .expect("test MCP server database should migrate");
-            database.clone_pool()
+            database.sqly().clone()
         })
     })
     .join()
     .expect("MCP server store setup thread should not panic");
     let mcps_dir = temp.path().join("mcps");
     let store = load_store_blocking("MCP server store", move || async move {
-        McpServerStore::open(pool, mcps_dir)
+        McpServerStore::open(db, mcps_dir)
             .await
             .map_err(anyhow::Error::new)
     })
