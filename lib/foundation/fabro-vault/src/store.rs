@@ -151,14 +151,12 @@ impl SecretStore {
         Self { pool }
     }
 
-    /// Opens the Fabro database at `sqlite_path`, runs migrations, imports any
-    /// legacy secrets JSON at `legacy_secrets_path`, and returns the store.
+    /// Imports any legacy secrets JSON at `legacy_secrets_path` into
+    /// `database`, which [`Database::open`] opened, and returns the store.
     pub async fn open(
-        sqlite_path: impl AsRef<Path>,
+        database: &Database,
         legacy_secrets_path: impl AsRef<Path>,
     ) -> anyhow::Result<Self> {
-        let database = Database::connect(sqlite_path).await?;
-        database.migrate().await?;
         import_legacy_json_once(database.pool(), legacy_secrets_path).await?;
         Ok(Self::new(database.clone_pool()))
     }
@@ -166,10 +164,10 @@ impl SecretStore {
     /// Like [`SecretStore::open`], but returns a point-in-time snapshot of the
     /// store instead of the store itself.
     pub async fn open_snapshot(
-        sqlite_path: impl AsRef<Path>,
+        database: &Database,
         legacy_secrets_path: impl AsRef<Path>,
     ) -> anyhow::Result<SecretSnapshot> {
-        let snapshot = Self::open(sqlite_path, legacy_secrets_path)
+        let snapshot = Self::open(database, legacy_secrets_path)
             .await?
             .snapshot()
             .await?;

@@ -200,7 +200,7 @@ async fn timeline(state: &AppState, id: RunId) -> Result<RunTimeline, ApiError> 
         .read_kind(&id, PlatformRecordKind::Checkpoint)
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
-    let labels = petri_fork::stage_labels(&state.stores.run_summaries.pool(), id)
+    let labels = petri_fork::stage_labels(state.stores.run_summaries.database(), id)
         .await
         .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
     Ok(RunTimeline::build(&checkpoints, &labels))

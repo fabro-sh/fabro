@@ -1,4 +1,4 @@
-//! SQLite-backed storage for pending CLI authorizations.
+//! Database-backed storage for pending CLI authorizations.
 //!
 //! The raw authorization code is a one-time bearer credential. It remains at
 //! the HTTP boundary and is hashed before every database operation; the
@@ -7,10 +7,9 @@
 use chrono::{DateTime, Utc};
 use fabro_types::IdpIdentity;
 use sha2::{Digest as _, Sha256};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqlitePool};
+use sqly::{Database, Row};
 
-use crate::{Result, sqlite_row};
+use crate::{Result, row};
 
 const RECORD_NAME: &str = "pending CLI authorization";
 
@@ -27,9 +26,9 @@ pub struct PendingCliAuthorization {
     pub expires_at:     DateTime<Utc>,
 }
 
-/// Issues, consumes, and expires pending CLI authorizations in SQLite.
+/// Issues, consumes, and expires pending CLI authorizations.
 pub struct AuthCodeStore {
-    pool: SqlitePool,
+    db: Database,
 }
 
 impl std::fmt::Debug for AuthCodeStore {
@@ -40,33 +39,35 @@ impl std::fmt::Debug for AuthCodeStore {
 
 impl AuthCodeStore {
     #[must_use]
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(db: Database) -> Self {
+        Self { db }
     }
 
     /// Persist a pending authorization under the SHA-256 digest of `code`.
     pub async fn issue(&self, code: &str, pending: &PendingCliAuthorization) -> Result<()> {
+        validate_text(pending)?;
         let code_hash = hash_code(code);
-        sqlx::query(
-            r"
+        self.db
+            .query(
+                r"
 INSERT INTO oauth_authorization_codes (
     code_hash, identity_issuer, identity_subject, login, name, email,
     avatar_url, code_challenge, redirect_uri, expires_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ",
-        )
-        .bind(code_hash.as_slice())
-        .bind(pending.identity.issuer())
-        .bind(pending.identity.subject())
-        .bind(&pending.login)
-        .bind(&pending.name)
-        .bind(&pending.email)
-        .bind(&pending.avatar_url)
-        .bind(&pending.code_challenge)
-        .bind(&pending.redirect_uri)
-        .bind(pending.expires_at.timestamp_millis())
-        .execute(&self.pool)
-        .await?;
+            )
+            .bind(code_hash.as_slice())
+            .bind(pending.identity.issuer())
+            .bind(pending.identity.subject())
+            .bind(&pending.login)
+            .bind(&pending.name)
+            .bind(&pending.email)
+            .bind(&pending.avatar_url)
+            .bind(&pending.code_challenge)
+            .bind(&pending.redirect_uri)
+            .bind(pending.expires_at.timestamp_millis())
+            .execute()
+            .await?;
         Ok(())
     }
 
@@ -80,17 +81,19 @@ INSERT INTO oauth_authorization_codes (
         now: DateTime<Utc>,
     ) -> Result<Option<PendingCliAuthorization>> {
         let code_hash = hash_code(code);
-        let row = sqlx::query(
-            r"
+        let row = self
+            .db
+            .query(
+                r"
 DELETE FROM oauth_authorization_codes
-WHERE code_hash = ?
+WHERE code_hash = $1
 RETURNING identity_issuer, identity_subject, login, name, email, avatar_url,
           code_challenge, redirect_uri, expires_at_ms
 ",
-        )
-        .bind(code_hash.as_slice())
-        .fetch_optional(&self.pool)
-        .await?;
+            )
+            .bind(code_hash.as_slice())
+            .fetch_optional()
+            .await?;
 
         let Some(row) = row else {
             return Ok(None);
@@ -104,17 +107,20 @@ RETURNING identity_issuer, identity_subject, login, name, email, avatar_url,
 
     /// Delete authorizations expiring at or before `cutoff`.
     pub async fn gc_expired(&self, cutoff: DateTime<Utc>) -> Result<u64> {
-        let result = sqlx::query("DELETE FROM oauth_authorization_codes WHERE expires_at_ms <= ?")
+        let result = self
+            .db
+            .query("DELETE FROM oauth_authorization_codes WHERE expires_at_ms <= $1")
             .bind(cutoff.timestamp_millis())
-            .execute(&self.pool)
+            .execute()
             .await?;
         Ok(result.rows_affected())
     }
 
-    /// Close the shared pool to exercise storage-failure paths in consumers.
+    /// Close the shared database to exercise storage-failure paths in
+    /// consumers.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn test_close(&self) {
-        self.pool.close().await;
+        self.db.close().await;
     }
 }
 
@@ -122,31 +128,66 @@ fn hash_code(code: &str) -> [u8; 32] {
     Sha256::digest(code.as_bytes()).into()
 }
 
-fn pending_from_row(row: &SqliteRow) -> Result<PendingCliAuthorization> {
+/// Every text value [`AuthCodeStore::issue`] stores.
+fn validate_text(pending: &PendingCliAuthorization) -> Result<()> {
+    for (field, value) in [
+        ("identity_issuer", pending.identity.issuer()),
+        ("identity_subject", pending.identity.subject()),
+        ("login", pending.login.as_str()),
+        ("name", pending.name.as_str()),
+        ("email", pending.email.as_str()),
+        ("avatar_url", pending.avatar_url.as_str()),
+        ("code_challenge", pending.code_challenge.as_str()),
+        ("redirect_uri", pending.redirect_uri.as_str()),
+    ] {
+        fabro_db::reject_nul(field, value)?;
+    }
+    Ok(())
+}
+
+fn pending_from_row(row: &Row) -> Result<PendingCliAuthorization> {
     Ok(PendingCliAuthorization {
-        identity:       sqlite_row::identity_from_row(row, RECORD_NAME)?,
+        identity:       row::identity_from_row(row, RECORD_NAME)?,
         login:          row.try_get("login")?,
         name:           row.try_get("name")?,
         email:          row.try_get("email")?,
         avatar_url:     row.try_get("avatar_url")?,
         code_challenge: row.try_get("code_challenge")?,
         redirect_uri:   row.try_get("redirect_uri")?,
-        expires_at:     sqlite_row::timestamp_from_row(row, RECORD_NAME, "expires_at_ms")?,
+        expires_at:     row::timestamp_from_row(row, RECORD_NAME, "expires_at_ms")?,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Arc;
 
     use chrono::{Duration, Utc};
+    use fabro_db::test_support::TestDatabase;
     use fabro_types::IdpIdentity;
     use sha2::{Digest as _, Sha256};
     use tokio::fs;
     use tokio::task::JoinSet;
 
     use super::{AuthCodeStore, PendingCliAuthorization};
-    use crate::{Error, test_support};
+    use crate::Error;
+
+    async fn store() -> (TestDatabase, AuthCodeStore) {
+        let db = TestDatabase::new().await;
+        let store = AuthCodeStore::new((*db).clone());
+        (db, store)
+    }
+
+    /// A store over a migrated `fabro.sqlite3` in `directory`, for tests of
+    /// what SQLite keeps on disk.
+    async fn sqlite_file_store(directory: &Path) -> AuthCodeStore {
+        let database = fabro_db::Database::connect(directory.join("fabro.sqlite3"))
+            .await
+            .unwrap();
+        database.migrate().await.unwrap();
+        AuthCodeStore::new(database.sqly().clone())
+    }
 
     fn pending(expires_at: chrono::DateTime<Utc>) -> PendingCliAuthorization {
         PendingCliAuthorization {
@@ -167,7 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn issue_and_consume_round_trips_once() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         let now = now();
         let expected = pending(now + Duration::seconds(60));
         store.issue("one-time-code", &expected).await.unwrap();
@@ -181,15 +222,15 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_consume_has_one_winner_across_store_instances() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         let now = now();
         store
             .issue("contended-code", &pending(now + Duration::seconds(60)))
             .await
             .unwrap();
         let stores = [
-            Arc::new(AuthCodeStore::new(store.pool.clone())),
-            Arc::new(AuthCodeStore::new(store.pool.clone())),
+            Arc::new(AuthCodeStore::new(store.db.clone())),
+            Arc::new(AuthCodeStore::new(store.db.clone())),
         ];
 
         let mut tasks = JoinSet::new();
@@ -215,7 +256,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_consume_deletes_the_row() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         let now = now();
         store
             .issue("expired-code", &pending(now - Duration::seconds(1)))
@@ -223,16 +264,20 @@ mod tests {
             .unwrap();
 
         assert!(store.consume("expired-code", now).await.unwrap().is_none());
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_authorization_codes")
-            .fetch_one(&store.pool)
+        let rows: i64 = store
+            .db
+            .query("SELECT COUNT(*) AS count FROM oauth_authorization_codes")
+            .fetch_one()
             .await
+            .unwrap()
+            .try_get("count")
             .unwrap();
         assert_eq!(rows, 0);
     }
 
     #[tokio::test]
     async fn gc_removes_only_rows_at_or_before_cutoff() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         let now = now();
         for (code, expiry) in [
             ("before", now - Duration::seconds(1)),
@@ -249,18 +294,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn survives_reopening_the_sqlite_pool() {
-        let (directory, store) = test_support::sqlite_auth_code_store().await;
+    async fn survives_reopening_the_sqlite_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = sqlite_file_store(directory.path()).await;
         let now = now();
         let expected = pending(now + Duration::seconds(60));
         store.issue("durable-code", &expected).await.unwrap();
-        store.pool.close().await;
+        store.db.close().await;
 
-        let database = fabro_db::Database::connect(directory.path().join("fabro.sqlite3"))
-            .await
-            .unwrap();
-        database.migrate().await.unwrap();
-        let reopened = AuthCodeStore::new(database.clone_pool());
+        let reopened = sqlite_file_store(directory.path()).await;
         assert_eq!(
             reopened.consume("durable-code", now).await.unwrap(),
             Some(expected)
@@ -269,7 +311,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_hash_fails_without_overwriting() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         let now = now();
         let first = pending(now + Duration::seconds(60));
         let mut second = pending(now + Duration::seconds(120));
@@ -285,7 +327,7 @@ mod tests {
 
     #[tokio::test]
     async fn errors_do_not_expose_sensitive_fields() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         let raw_code = "raw-authorization-code";
         let entry = pending(now() + Duration::seconds(60));
         store.issue(raw_code, &entry).await.unwrap();
@@ -312,25 +354,31 @@ mod tests {
 
     #[tokio::test]
     async fn persistence_contains_hash_but_not_raw_code() {
-        let (directory, store) = test_support::sqlite_auth_code_store().await;
+        let directory = tempfile::tempdir().unwrap();
+        let store = sqlite_file_store(directory.path()).await;
         let raw_code = "raw-authorization-code-that-must-never-be-persisted";
         store
             .issue(raw_code, &pending(Utc::now() + Duration::seconds(60)))
             .await
             .unwrap();
 
-        let persisted_hash: Vec<u8> =
-            sqlx::query_scalar("SELECT code_hash FROM oauth_authorization_codes")
-                .fetch_one(&store.pool)
-                .await
-                .unwrap();
+        let persisted_hash: Vec<u8> = store
+            .db
+            .query("SELECT code_hash FROM oauth_authorization_codes")
+            .fetch_one()
+            .await
+            .unwrap()
+            .try_get("code_hash")
+            .unwrap();
         let expected_hash: [u8; 32] = Sha256::digest(raw_code.as_bytes()).into();
         assert_eq!(persisted_hash, expected_hash);
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&store.pool)
+        store
+            .db
+            .query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_all()
             .await
             .unwrap();
-        store.pool.close().await;
+        store.db.close().await;
         let bytes = fs::read(directory.path().join("fabro.sqlite3"))
             .await
             .unwrap();
@@ -343,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_stored_timestamp_is_typed() {
-        let (_directory, store) = test_support::sqlite_auth_code_store().await;
+        let (_db, store) = store().await;
         store
             .issue(
                 "invalid-timestamp-code",
@@ -351,9 +399,11 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::query("UPDATE oauth_authorization_codes SET expires_at_ms = ?")
+        store
+            .db
+            .query("UPDATE oauth_authorization_codes SET expires_at_ms = $1")
             .bind(i64::MAX)
-            .execute(&store.pool)
+            .execute()
             .await
             .unwrap();
 
@@ -366,5 +416,20 @@ mod tests {
             field:  "expires_at_ms",
             value:  i64::MAX,
         }));
+    }
+
+    #[tokio::test]
+    async fn nul_characters_are_rejected_before_writing() {
+        let (_db, store) = store().await;
+        let now = now();
+        let mut entry = pending(now + Duration::seconds(60));
+        entry.name = "The\0Octocat".to_string();
+
+        let err = store.issue("nul-code", &entry).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Nul(nul) if nul.field == "name"),
+            "unexpected error: {err:?}"
+        );
+        assert!(store.consume("nul-code", now).await.unwrap().is_none());
     }
 }

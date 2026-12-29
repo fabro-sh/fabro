@@ -1036,14 +1036,15 @@ mod tests {
         let runtime = Arc::new(HeldWorkerRuntime::default());
         let (state, app, run_id, token) = held_worker_run(&runtime).await;
         run_to_running_as_worker(&app, run_id, &token).await;
-        let pool = state.stores.run_summaries.pool();
-        sqlx::query(
-            "CREATE TRIGGER reject_platform_record BEFORE INSERT ON platform_records \
+        let views = state.stores.run_summaries.database();
+        views
+            .query(
+                "CREATE TRIGGER reject_platform_record BEFORE INSERT ON platform_records \
              BEGIN SELECT RAISE(FAIL, 'scripted append failure'); END",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+            )
+            .execute()
+            .await
+            .unwrap();
         let response = append_lifecycle_as_worker(
             &app,
             run_id,
@@ -1069,8 +1070,9 @@ mod tests {
         )
         .await;
         assert_public_result(&state, &app, run_id, RunStatus::Running, None).await;
-        sqlx::query("DROP TRIGGER reject_platform_record")
-            .execute(&pool)
+        views
+            .query("DROP TRIGGER reject_platform_record")
+            .execute()
             .await
             .unwrap();
         runtime.end_worker();
@@ -1081,14 +1083,15 @@ mod tests {
         let runtime = Arc::new(HeldWorkerRuntime::default());
         let (state, app, run_id, token) = held_worker_run(&runtime).await;
         run_to_running_as_worker(&app, run_id, &token).await;
-        let pool = state.stores.run_summaries.pool();
-        sqlx::query(
-            "CREATE TRIGGER reject_platform_record BEFORE INSERT ON platform_records \
+        let views = state.stores.run_summaries.database();
+        views
+            .query(
+                "CREATE TRIGGER reject_platform_record BEFORE INSERT ON platform_records \
              BEGIN SELECT RAISE(FAIL, 'scripted append failure'); END",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+            )
+            .execute()
+            .await
+            .unwrap();
         let failure = tokio::spawn({
             let state = Arc::clone(&state);
             async move {
@@ -1102,8 +1105,9 @@ mod tests {
             }
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        sqlx::query("DROP TRIGGER reject_platform_record")
-            .execute(&pool)
+        views
+            .query("DROP TRIGGER reject_platform_record")
+            .execute()
             .await
             .unwrap();
         failure.await.unwrap();
@@ -1213,7 +1217,7 @@ mod tests {
             // A host error arriving after cleanup must neither append a
             // competing terminal record nor replace the useful failure.
             let platform_count = fabro_petri::test_support::stored_platform_records(
-                &state.stores.run_summaries.pool(),
+                state.stores.run_summaries.database(),
                 run_id,
             )
             .await
@@ -1228,7 +1232,7 @@ mod tests {
             .await;
             assert_public_result(&state, &app, run_id, expected, rejection).await;
             let after_count = fabro_petri::test_support::stored_platform_records(
-                &state.stores.run_summaries.pool(),
+                state.stores.run_summaries.database(),
                 run_id,
             )
             .await
@@ -1237,7 +1241,7 @@ mod tests {
             assert_eq!(after_count, platform_count);
             let (rebuilt, _, _) = fabro_petri::test_support::rebuild(
                 &state.db_pool,
-                &state.stores.run_summaries.pool(),
+                state.stores.run_summaries.database(),
                 run_id,
             )
             .await

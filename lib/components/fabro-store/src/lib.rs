@@ -6,13 +6,13 @@ mod database;
 mod error;
 mod keyed_mutex;
 pub mod platform_records;
+mod row;
 mod run_session_event_store;
 mod run_session_record_store;
 mod run_sessions;
 mod run_summary;
 mod run_summary_store;
 mod serializable_projection;
-mod sqlite_row;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

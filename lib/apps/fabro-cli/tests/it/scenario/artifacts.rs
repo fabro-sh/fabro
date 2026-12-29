@@ -65,7 +65,7 @@ async fn artifact_worker_captures_large_files_in_the_configured_local_store() {
     let blobs = fabro_store::BlobStore::new(database.clone_pool());
     let (rebuilt, _, _) = fabro_petri::test_support::rebuild(
         database.pool(),
-        database.pool(),
+        database.sqly(),
         run_id.parse().unwrap(),
     )
     .await
