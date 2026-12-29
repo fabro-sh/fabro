@@ -247,7 +247,7 @@ impl RunningServer {
         let database = fabro_db::Database::connect(Storage::new(&self.storage_dir).sqlite_path())
             .await
             .expect("the server database opens");
-        PlatformRecordStore::new(database.clone_pool())
+        PlatformRecordStore::new(database.sqly().clone())
     }
 
     /// Where the run's worker ran Petri: the run's scratch under the

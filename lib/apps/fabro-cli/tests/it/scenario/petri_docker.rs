@@ -16,18 +16,21 @@
 )]
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use fabro_static::EnvVars;
 use fabro_test::{
     TwinScenario, TwinScenarios, TwinToolCall, expect_reqwest_json, test_context, twin_openai,
 };
 use serde_json::json;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{UnixListener, UnixStream};
 
 use super::petri::{
-    RunningServer, crash, run_detached_in, run_json, wait_for_status, wait_for_success,
-    wait_for_worker, write_petri_workflow,
+    RUN_TIMEOUT, RunningServer, crash, run_detached_in, run_json, wait_for_status,
+    wait_for_success, wait_for_worker, write_petri_workflow,
 };
 use crate::support::TEST_DEV_TOKEN;
 
@@ -38,13 +41,17 @@ const MODEL: &str = "gpt-5.4";
 
 /// A server with a Docker environment beside the default local one.
 async fn docker_server() -> RunningServer {
-    docker_server_with("", &[]).await
+    docker_server_with("", &[], &[]).await
 }
 
-/// `docker_server`, with `settings` appended to the server's settings and
-/// `secrets` in its vault.
-async fn docker_server_with(settings: &str, secrets: &[(&str, &str)]) -> RunningServer {
-    let server = RunningServer::start_with(settings, secrets).await;
+/// `docker_server`, with `settings` appended to the server's settings,
+/// `secrets` in its vault and `env` in its environment.
+async fn docker_server_with(
+    settings: &str,
+    secrets: &[(&str, &str)],
+    env: &[(&str, &str)],
+) -> RunningServer {
+    let server = RunningServer::start_with_env(settings, secrets, env).await;
     let body = json!({
         "id": ENVIRONMENT,
         "provider": "docker",
@@ -315,6 +322,7 @@ async fn an_ask_fabro_turn_reads_a_file_inside_the_runs_container() {
             twin.base_url
         ),
         &[(EnvVars::OPENAI_API_KEY, namespace.as_str())],
+        &[],
     )
     .await;
     TwinScenarios::new(namespace.clone())
@@ -452,9 +460,13 @@ async fn docker_failed_cleanup_preserves_success_across_server_restarts() {
         .launch_with_env(&[(EnvVars::DOCKER_HOST, &absent_socket)])
         .await;
     let client = fabro_test::test_http_client();
-    for _ in 0..2 {
+    // Force bypasses only the active-run check: the run stays for a retry.
+    for force in [false, true] {
         let response = client
-            .delete(format!("{}/api/v1/runs/{run_id}", server.api_base_url))
+            .delete(format!(
+                "{}/api/v1/runs/{run_id}?force={force}",
+                server.api_base_url
+            ))
             .bearer_auth(TEST_DEV_TOKEN)
             .send()
             .await
@@ -507,6 +519,121 @@ async fn docker_failed_cleanup_preserves_success_across_server_restarts() {
         "GET /api/v1/runs/{id} after successful deletion",
     )
     .await;
+    server.shutdown();
+}
+
+/// A Docker socket in front of the daemon that holds every container start
+/// for `delay`, as a slow daemon does: a create completes and its start
+/// stalls, so the run's worker is inside the provider's create, its lease
+/// recorded as allocating with no resource id yet.
+fn slow_start_proxy(socket: &Path, delay: Duration) -> tokio::task::JoinHandle<()> {
+    let daemon = env::var(EnvVars::DOCKER_HOST)
+        .ok()
+        .and_then(|host| host.strip_prefix("unix://").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/var/run/docker.sock"));
+    let listener = UnixListener::bind(socket).expect("the proxy socket binds");
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let daemon = daemon.clone();
+            tokio::spawn(async move {
+                let Ok(upstream) = UnixStream::connect(&daemon).await else {
+                    return;
+                };
+                let (mut client_read, mut client_write) = client.into_split();
+                let (mut daemon_read, mut daemon_write) = upstream.into_split();
+                let requests = async move {
+                    let mut buf = vec![0_u8; 64 * 1024];
+                    while let Ok(read) = client_read.read(&mut buf).await {
+                        if read == 0 {
+                            break;
+                        }
+                        let chunk = &buf[..read];
+                        if is_container_start(chunk) {
+                            tokio::time::sleep(delay).await;
+                        }
+                        if daemon_write.write_all(chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = daemon_write.shutdown().await;
+                };
+                let responses = async move {
+                    let _ = tokio::io::copy(&mut daemon_read, &mut client_write).await;
+                };
+                tokio::join!(requests, responses);
+            });
+        }
+    })
+}
+
+/// Whether `chunk` opens a `POST /containers/{id}/start` request.
+fn is_container_start(chunk: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&chunk[..chunk.len().min(256)]);
+    let mut request_line = head.lines().next().unwrap_or_default().split(' ');
+    request_line.next() == Some("POST")
+        && request_line.next().is_some_and(|target| {
+            let path = target.split('?').next().unwrap_or_default();
+            path.contains("/containers/") && path.ends_with("/start")
+        })
+}
+
+/// A forced delete of a run whose worker is stopped inside the sandbox
+/// create, before its sandbox reached the run's record, still deletes the
+/// container: Petri finds the allocating lease's container by its
+/// workspace label.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Docker; stalls a container start behind a proxy socket"]
+async fn docker_forced_delete_mid_create_deletes_the_container() {
+    assert!(
+        fabro_test::docker_available(),
+        "this explicit test requires Docker"
+    );
+    let context = test_context!();
+    let socket = context.temp_dir.join("slow-docker.sock");
+    let proxy = slow_start_proxy(&socket, Duration::from_secs(20));
+    let docker_host = format!("unix://{}", socket.display());
+    let server = docker_server_with("", &[], &[(EnvVars::DOCKER_HOST, &docker_host)]).await;
+    let workspace = hello_file_bundle(&context);
+    let run_id = run_detached_in(&context, &server, &workspace, ENVIRONMENT, &[
+        "--auto-approve",
+    ]);
+    let _cleanup = scopeguard::guard(run_id.clone(), |id| cleanup(&id));
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let container = loop {
+        if let Some(container) = container_of(&run_id) {
+            break container;
+        }
+        assert!(Instant::now() < deadline, "the run's container is created");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let state = run_json(&server, &format!("runs/{run_id}/state")).await;
+    assert!(
+        state["sandbox"]["instance"].is_null(),
+        "the stalled create has not reached the run's record: {}",
+        state["sandbox"]
+    );
+
+    let response = fabro_test::test_http_client()
+        .delete(format!(
+            "{}/api/v1/runs/{run_id}?force=true",
+            server.api_base_url
+        ))
+        .bearer_auth(TEST_DEV_TOKEN)
+        .send()
+        .await
+        .expect("the delete sends");
+    fabro_test::expect_reqwest_status(
+        response,
+        fabro_http::StatusCode::NO_CONTENT,
+        "DELETE /api/v1/runs/{id}?force=true mid-create",
+    )
+    .await;
+    assert_eq!(
+        container_of(&run_id),
+        None,
+        "the interrupted create's container {container} is deleted"
+    );
+    proxy.abort();
     server.shutdown();
 }
 
