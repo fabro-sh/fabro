@@ -550,6 +550,9 @@ impl StageProjection {
         }
 
         let wall_time_ms = self.live_wall_time_ms(now).unwrap_or(0);
+        if self.state == StageState::Pending {
+            return StageTiming::wall_only(wall_time_ms);
+        }
 
         // `handler` is absent on projections built from events written before
         // stage execution identity. Treat those as agent stages, matching
@@ -1238,6 +1241,15 @@ mod live_timing_tests {
             stage.live_timing(at(45)),
             StageTiming::new(45_000, 14_500, 0)
         );
+    }
+
+    #[test]
+    fn pending_stages_count_admission_wait_as_wall_time_only() {
+        for handler in [StageHandler::Command, StageHandler::Prompt] {
+            let mut stage = running(handler);
+            stage.state = StageState::Pending;
+            assert_eq!(stage.live_timing(at(45)), StageTiming::wall_only(45_000));
+        }
     }
 
     #[test]
