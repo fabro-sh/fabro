@@ -188,8 +188,7 @@ mod tests {
     use super::*;
     use crate::server::petri_runs::MAX_STORE_INTERRUPTIONS;
     use crate::server::{
-        AppState, reconcile_incomplete_runs_on_startup, run_records, shutdown_active_workers,
-        spawn_scheduler,
+        self, AppState, reconcile_incomplete_runs_on_startup, run_records, spawn_scheduler,
     };
     use crate::test_support::{
         TestAppStateBuilder, build_test_router, test_register_workflow_version,
@@ -920,7 +919,7 @@ mod tests {
             state.begin_shutdown().await;
             assert!(!runtime.stop_requested.load(Ordering::SeqCst));
             assert!(!runtime.running.load(Ordering::SeqCst));
-            shutdown_active_workers(&state).await.unwrap();
+            server::shutdown_active_workers(&state).await.unwrap();
             time::timeout(Duration::from_secs(5), async {
                 while state
                     .petri_runs
@@ -964,7 +963,7 @@ mod tests {
                 .unwrap();
 
             state.begin_shutdown().await;
-            shutdown_active_workers(&state).await.unwrap();
+            server::shutdown_active_workers(&state).await.unwrap();
             let run = run_records::projection(&state, run_id)
                 .await
                 .unwrap()
@@ -1287,7 +1286,7 @@ mod tests {
             // acknowledgement, must preserve Petri's committed result.
             if shutdown {
                 state.begin_shutdown().await;
-                shutdown_active_workers(&state).await.unwrap();
+                server::shutdown_active_workers(&state).await.unwrap();
             } else {
                 runtime.end_worker();
             }
