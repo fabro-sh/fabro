@@ -69,7 +69,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, mem, ptr};
 
-use fabro_db::reject_nul;
 use fabro_store::BlobStore;
 use fabro_types::BlobHash;
 use fabro_util::sync;
@@ -364,9 +363,9 @@ async fn lock_owner(tx: &mut Transaction, key: &RunKey) -> sqly::Result<Option<O
 impl RunStore for SqlRunStore {
     async fn open(&self, key: &RunKey, access: Access) -> Result<Arc<dyn RunLogs>, StoreError> {
         let shared = &self.shared;
-        reject_nul("run_id", key.as_str())
+        fabro_db::reject_nul("run_id", key.as_str())
             .and_then(|()| match access.owner() {
-                Some(owner) => reject_nul("owner_id", owner.as_str()),
+                Some(owner) => fabro_db::reject_nul("owner_id", owner.as_str()),
                 None => Ok(()),
             })
             .map_err(|cause| Shared::backend(key, "open the run", cause))?;
