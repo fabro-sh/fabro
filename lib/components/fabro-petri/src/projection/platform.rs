@@ -12,7 +12,7 @@ use fabro_types::{
     CheckpointRecord as ViewCheckpoint, Conclusion, FailureCategory, FailureDetail, FailureReason,
     PullRequestCreation, PullRequestCreationStatus, PullRequestLink, RunApproval, RunApprovalState,
     RunArtifact, RunControlAction, RunDiff, RunFailure, RunProjection, RunSandbox, RunStatus,
-    StageOutcome, format_blob_ref,
+    StageOutcome, StageState, format_blob_ref,
 };
 use tracing::debug;
 
@@ -294,6 +294,21 @@ fn fold_lifecycle(projection: &mut RunProjection, record: &RunLifecycleRecord, a
             }
             projection.pending_control = None;
             if projection.conclusion.is_none() {
+                // A worker can die before Petri records a visit's end.
+                // Stop reporting live work without inventing step results.
+                if let RunStatus::Failed { reason } = projection.status {
+                    for (_, stage) in projection.iter_stages_unordered_mut() {
+                        if !stage.state.is_terminal() {
+                            stage.set_authoritative_timing(stage.live_timing(at));
+                            stage.live_streaming = Some(false);
+                            stage.state = if reason == FailureReason::Cancelled {
+                                StageState::Cancelled
+                            } else {
+                                StageState::Failed
+                            };
+                        }
+                    }
+                }
                 let (outcome, failure) = match record.status {
                     Some(RunStatus::Failed { reason }) => (
                         StageOutcome::Failed {

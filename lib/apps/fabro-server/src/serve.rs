@@ -94,9 +94,11 @@ fn spawn_shutdown_orchestrator(
     shutdown: CancellationToken,
     state: Arc<AppState>,
 ) -> JoinHandle<()> {
-    let signal = async {
+    let stopping = Arc::clone(&state);
+    let signal = async move {
         shutdown_signal().await;
         set_server_title(ServerTitlePhase::Stopping, None);
+        stopping.begin_shutdown().await;
     };
     let cleanup = async move {
         if let Err(err) = shutdown_active_workers(&state).await {
@@ -673,7 +675,7 @@ where
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("environments");
-    fabro_environment::import_legacy_directory_once(database.pool(), &legacy_environment_dir)
+    fabro_environment::import_legacy_directory_once(database.sqly(), &legacy_environment_dir)
         .await
         .with_context(|| {
             format!(
@@ -682,7 +684,7 @@ where
             )
         })?;
     let legacy_automation_dir = server::automation_dir_for_active_config(&active_config_path);
-    fabro_automation::import_legacy_directory_once(database.pool(), &legacy_automation_dir)
+    fabro_automation::import_legacy_directory_once(database.sqly(), &legacy_automation_dir)
         .await
         .with_context(|| {
             format!(

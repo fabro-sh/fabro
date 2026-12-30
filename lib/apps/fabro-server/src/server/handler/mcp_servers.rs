@@ -170,6 +170,9 @@ impl From<McpServerStoreError> for ApiError {
             McpServerStoreError::Validation { source } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, source.to_string())
             }
+            McpServerStoreError::Nul { source } => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, source.to_string())
+            }
             // Remaining variants are persistence/parse faults that indicate an
             // internal problem rather than a client one.
             McpServerStoreError::Db { .. }

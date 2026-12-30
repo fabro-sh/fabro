@@ -566,6 +566,27 @@ async fn relative_environment_cwd_over_rest_returns_unprocessable_entity() {
 }
 
 #[tokio::test]
+async fn nul_in_environment_cwd_returns_unprocessable_entity() {
+    let (app, temp_dir, _environment_dir) = environment_app();
+    let mut body = environment_body("nul-cwd", "local");
+    body["cwd"] = json!("/work\0space");
+
+    let response = app
+        .oneshot(json_request(Method::POST, "/environments", &body))
+        .await
+        .expect("NUL cwd create should respond");
+    let error = response_json(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "POST /api/v1/environments NUL cwd",
+    )
+    .await;
+
+    assert_eq!(error["errors"][0]["detail"], "cwd contains a NUL character");
+    assert!(persisted_environment(&temp_dir, "nul-cwd").await.is_none());
+}
+
+#[tokio::test]
 async fn dockerfile_path_over_rest_is_rejected_without_persisting_or_exposing_contents() {
     let (app, temp_dir, environment_dir) = environment_app();
     tokio::fs::write(

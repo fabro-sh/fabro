@@ -337,6 +337,9 @@ impl From<AutomationStoreError> for ApiError {
             AutomationStoreError::Validation { source } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, source.to_string())
             }
+            AutomationStoreError::Nul { source } => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, source.to_string())
+            }
             err => {
                 tracing::error!(error = ?err, "Automation store operation failed");
                 Self::new(
