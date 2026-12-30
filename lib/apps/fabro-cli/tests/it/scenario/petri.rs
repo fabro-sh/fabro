@@ -208,6 +208,10 @@ impl RunningServer {
     }
 
     pub(super) fn shutdown(mut self) {
+        self.stop();
+    }
+
+    pub(super) fn stop(&mut self) {
         let mut stop = Command::new(env!("CARGO_BIN_EXE_fabro"));
         apply_test_isolation(&mut stop, self.home_root.path());
         stop.args(["server", "stop"])
@@ -1717,6 +1721,53 @@ async fn a_failure_route_sees_the_same_committed_files_after_a_crash() {
         "run\n",
         "the route saw the failed stage's files, not its own interrupted attempt's"
     );
+    server.shutdown();
+}
+
+/// Unlike a server restart, losing just the worker ends the run. A
+/// checkpoint cannot make that terminal projection runnable again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_with_a_checkpoint_rejects_resume_without_queueing() {
+    let context = test_context!();
+    let server = RunningServer::start().await;
+    let gate = context.temp_dir.join("worker.gate");
+    let script = format!("while [ ! -f {} ]; do sleep 0.05; done", gate.display());
+    let workspace = write_petri_workspace(&context, &script);
+    let run_id = run_detached(&context, &server, &workspace);
+    let worker = wait_for_worker(&run_id);
+    wait_until_gate_is_polled(&gate);
+    fabro_proc::sigkill_process_group(worker);
+    std::fs::write(&gate, "go").unwrap();
+    wait_for_status(&server, &run_id, &["failed"]).await;
+    assert!(!server.checkpoints(&run_id).await.is_empty());
+    let stages = run_json(&server, &format!("runs/{run_id}/stages")).await;
+    assert_eq!(stages["data"][0]["status"], "succeeded");
+    assert_eq!(stages["data"][1]["status"], "failed");
+
+    let before = settled_stream(&server, &run_id).await;
+    let response = fabro_test::test_http_client()
+        .post(format!("{}/runs/{run_id}/start", server.target()))
+        .bearer_auth(TEST_DEV_TOKEN)
+        .json(&serde_json::json!({"resume": true}))
+        .send()
+        .await
+        .unwrap();
+    fabro_test::expect_reqwest_status(
+        response,
+        fabro_http::StatusCode::CONFLICT,
+        "resume a failed run",
+    )
+    .await;
+    let output = context
+        .command()
+        .args(["resume", "--server", &server.target(), "--detach", &run_id])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot resume run"), "{stderr}");
+    assert_eq!(run_stream(&server, &run_id).await, before);
+    assert_eq!(worker_pid(&run_id), None);
     server.shutdown();
 }
 

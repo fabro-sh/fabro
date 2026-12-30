@@ -259,6 +259,9 @@ impl From<EnvironmentStoreError> for ApiError {
             EnvironmentStoreError::Validation { source } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, source.to_string())
             }
+            EnvironmentStoreError::Nul { source } => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, source.to_string())
+            }
             EnvironmentStoreError::InvalidFilename { .. }
             | EnvironmentStoreError::InvalidRevision { .. }
             | EnvironmentStoreError::Parse { .. }

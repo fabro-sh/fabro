@@ -1741,11 +1741,23 @@ impl AppState {
         }
     }
 
-    fn begin_shutdown(&self) {
+    pub(crate) async fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Relaxed);
         self.scheduler_notify.notify_waiters();
         self.automation_scheduler_notify.notify_waiters();
         self.pull_request_scheduler_notify.notify_waiters();
+
+        // SIGTERM means user cancellation to a worker, as can losing its
+        // control stream. Interrupt the process groups before closing HTTP.
+        let workers = live_worker_processes(self);
+        join_all(workers.iter().map(|worker| {
+            if worker.stopping {
+                self.worker_runtime.request_stop(&worker.worker_ref)
+            } else {
+                self.worker_runtime.force_stop(&worker.worker_ref)
+            }
+        }))
+        .await;
     }
 
     pub(crate) fn shutdown_token(&self) -> CancellationToken {
@@ -2545,24 +2557,24 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
 
     let db_pool = database.clone_pool();
     let store_pool = db_pool.clone();
-    let automation_migration_pool = db_pool.clone();
+    let automation_migration_db = database.sqly().clone();
     load_store_blocking("automation environment migration", move || async move {
-        fabro_automation::backfill_environment_selectors(&automation_migration_pool)
+        fabro_automation::backfill_environment_selectors(&automation_migration_db)
             .await
             .map_err(anyhow::Error::new)
     })
     .context("backfill automation environment selectors")?;
-    let automation_store = Arc::new(AutomationStore::new(db_pool.clone()));
+    let automation_store = Arc::new(AutomationStore::new(database.sqly().clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
         .server
         .sandbox
         .providers
         .is_enabled(&SandboxProviderKind::LOCAL);
-    let environment_pool = db_pool.clone();
+    let environment_db = database.sqly().clone();
     let environment_store = Arc::new(
         load_store_blocking("environment store", move || async move {
-            EnvironmentStore::load(environment_pool, local_provider_enabled)
+            EnvironmentStore::load(environment_db, local_provider_enabled)
                 .await
                 .map_err(anyhow::Error::new)
         })
@@ -2572,10 +2584,10 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     let auth_codes = Arc::new(AuthCodeStore::new(database.sqly().clone()));
     let auth_sessions = Arc::new(AuthSessionStore::new(database.sqly().clone()));
     let mcp_server_dir = mcp_server_dir_for_active_config(&active_config_path);
-    let mcp_server_pool = db_pool.clone();
+    let mcp_server_db = database.sqly().clone();
     let mcp_server_store = Arc::new(
         load_store_blocking("MCP server store", move || async move {
-            McpServerStore::open(mcp_server_pool, mcp_server_dir)
+            McpServerStore::open(mcp_server_db, mcp_server_dir)
                 .await
                 .map_err(anyhow::Error::new)
         })
@@ -3292,6 +3304,7 @@ fn release_run_answer_claim(state: &AppState, run_id: RunId, qid: &str) {
 struct LiveWorkerProcess {
     run_id:     RunId,
     worker_ref: WorkerRef,
+    stopping:   bool,
 }
 
 /// Pick the terminal failure for a run that never produced its own terminal
@@ -3345,13 +3358,16 @@ pub(crate) async fn reconcile_incomplete_runs_on_startup(
         };
         // A run continues from its records in a new worker, unless a cancel
         // was pending or the run was being removed: those end failed.
-        if petri_run_resumes_on_restart(&summary) {
+        if run_state.status.is_terminal() {
+            continue;
+        }
+        if petri_run_resumes_on_restart(&run_state) {
             petri_runs::reconcile_on_startup(state, summary.id, &run_state).await?;
             reconciled += 1;
             continue;
         }
         let (error, reason) = failure_for_incomplete_run(
-            summary.lifecycle.pending_control,
+            run_state.pending_control,
             "Fabro server restarted before the run reached a terminal state.".to_string(),
         );
         run_records::lifecycle(
@@ -3369,10 +3385,10 @@ pub(crate) async fn reconcile_incomplete_runs_on_startup(
 /// Whether a run the server finds in flight at startup is one a Petri
 /// worker can continue: it was runnable or running (blocked or paused
 /// count), no cancel was pending, and it was not being removed.
-fn petri_run_resumes_on_restart(summary: &fabro_types::Run) -> bool {
-    summary.lifecycle.pending_control != Some(RunControlAction::Cancel)
+fn petri_run_resumes_on_restart(run: &fabro_store::RunProjection) -> bool {
+    run.pending_control != Some(RunControlAction::Cancel)
         && matches!(
-            summary.lifecycle.status,
+            run.status,
             RunStatus::Runnable
                 | RunStatus::Starting
                 | RunStatus::Running
@@ -3390,6 +3406,9 @@ fn live_worker_processes(state: &AppState) -> Vec<LiveWorkerProcess> {
                 .clone()
                 .map(|worker_ref| LiveWorkerProcess {
                     run_id: *run_id,
+                    stopping: managed_run.status.is_terminal()
+                        || managed_run.status == RunStatus::Removing
+                        || managed_run.cancel_escalation_worker.as_ref() == Some(&worker_ref),
                     worker_ref,
                 })
         })
@@ -3409,7 +3428,7 @@ async fn persist_shutdown_run_failures(
         let Some(run_state) = run_records::projection(state, run_id).await? else {
             continue;
         };
-        if run_state.status.is_terminal() {
+        if run_state.status.is_terminal() || petri_run_resumes_on_restart(&run_state) {
             continue;
         }
 
@@ -3437,16 +3456,7 @@ async fn shutdown_active_workers_with_grace(
     grace: Duration,
     poll_interval: Duration,
 ) -> anyhow::Result<usize> {
-    state.begin_shutdown();
     let workers = live_worker_processes(state.as_ref());
-
-    join_all(
-        workers
-            .iter()
-            .map(|worker| state.worker_runtime.request_stop(&worker.worker_ref)),
-    )
-    .await;
-
     let survivors = poll_until_dead(state.as_ref(), &workers, grace, poll_interval).await;
 
     if !survivors.is_empty() {
@@ -3941,7 +3951,8 @@ async fn append_worker_exit_failure(state: &AppState, run_id: RunId, failure: St
             return;
         }
     };
-    if run_state.status.is_terminal() {
+    // Shutdown cleanup owns unfinished runs, including pending cancels.
+    if run_state.status.is_terminal() || state.is_shutting_down() {
         return;
     }
 
@@ -4362,6 +4373,7 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     .and_then(|inner| inner);
 
     let launch_result = match start_result {
+        Ok(_) if state.is_shutting_down() => return,
         Ok(spec) => state.worker_runtime.start(spec).await,
         Err(err) => Err(err),
     };
@@ -4387,6 +4399,10 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
         }
     }
 
+    // Shutdown may have taken its snapshot while start was in flight.
+    if state.is_shutting_down() {
+        state.worker_runtime.force_stop(&worker_ref).await;
+    }
     let stderr_task = tokio::spawn(drain_worker_stderr(run_id, started_worker.stderr));
 
     let worker_exit = match started_worker.wait.await {
@@ -4404,6 +4420,9 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
             }
             state.worker_runtime.force_stop(&worker_ref).await;
             state.petri_runs.worker_exited(run_id);
+            if state.is_shutting_down() {
+                return;
+            }
             persist_run_failure(&state, run_id, FailureReason::Terminated, message).await;
             return;
         }
@@ -4439,7 +4458,7 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
     state.petri_projector.signal(run_id);
     // A worker whose run's store failed ended the run's lifetime, not the
     // run: the run resumes in a new worker, as after a crash.
-    let failure = if worker_exit.interrupted() {
+    let failure = if worker_exit.interrupted() && !state.is_shutting_down() {
         match petri_runs::resume_after_interruption(&state, run_id, &worker_exit.detail).await {
             Ok(()) => return,
             Err(failure) => failure,
@@ -4475,6 +4494,12 @@ async fn execute_run_subprocess(state: Arc<AppState>, run_id: RunId) {
             return;
         }
     };
+
+    // Leave the worker reference for shutdown cleanup. In particular, do
+    // not mark an interrupted run terminated in the live map either.
+    if state.is_shutting_down() && !final_state.status.is_terminal() {
+        return;
+    }
 
     // Normal release is Petri's. An abnormal exit can leave its scopes
     // running forever; the surviving supervisor must enforce the terminal

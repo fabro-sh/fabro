@@ -253,11 +253,11 @@ jobs:
         run: |
           crates=(
             fabro-db
-            # fabro-automation
+            fabro-automation
             fabro-petri
-            # fabro-environment
+            fabro-environment
             fabro-store
-            # fabro-mcp-store
+            fabro-mcp-store
             fabro-variable
             fabro-vault
           )

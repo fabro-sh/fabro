@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use fabro_db::NulCharacter;
 use toml::de::Error as TomlDeError;
 use toml::ser::Error as TomlSerError;
 
@@ -88,9 +89,14 @@ pub enum EnvironmentStoreError {
     #[error("database error")]
     Db {
         #[from]
-        source: sqlx::Error,
+        source: sqly::Error,
     },
-    #[error("environment row count {count} exceeds SQLite integer range")]
+    #[error(transparent)]
+    Nul {
+        #[from]
+        source: NulCharacter,
+    },
+    #[error("environment row count {count} exceeds the 64-bit integer range")]
     RowCountOverflow { count: usize },
 }
 
@@ -123,7 +129,7 @@ impl EnvironmentStoreError {
             Self::AlreadyExists { .. } => "already_exists",
             Self::StaleRevision { .. } => "stale_revision",
             Self::Reserved { .. } => "reserved",
-            Self::Validation { .. } => "validation",
+            Self::Validation { .. } | Self::Nul { .. } => "validation",
             Self::InvalidFilename { .. } => "invalid_filename",
             Self::Parse { .. } | Self::InvalidUtf8 { .. } | Self::InvalidRevision { .. } => "parse",
             Self::Serialize { .. } => "serialize",

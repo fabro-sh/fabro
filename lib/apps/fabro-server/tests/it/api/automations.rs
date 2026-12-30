@@ -744,6 +744,26 @@ async fn empty_automation_name_is_unprocessable() {
 }
 
 #[tokio::test]
+async fn nul_in_automation_name_is_unprocessable() {
+    let (app, _temp_dir, _automation_dir) = automation_app();
+    let mut body = automation_body("nightly", "Nightly");
+    body["name"] = json!("Night\u{0}ly");
+
+    let response = app
+        .oneshot(json_request(Method::POST, "/automations", &body))
+        .await
+        .expect("NUL automation name create should respond");
+
+    let body = response_json(
+        response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "POST /api/v1/automations NUL name",
+    )
+    .await;
+    assert_eq!(body["errors"][0]["detail"], "name contains a NUL character");
+}
+
+#[tokio::test]
 async fn duplicate_trigger_ids_are_unprocessable() {
     let (app, _temp_dir, _automation_dir) = automation_app();
     let mut body = automation_body("nightly", "Nightly");
