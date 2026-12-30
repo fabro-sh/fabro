@@ -213,7 +213,7 @@ async fn a_crash_between_appends_leaves_a_readable_prefix_in_a_sqlite_file() {
 /// is refused by name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_owner_wins_a_contested_lease() {
-    let db = TestDatabase::new().await;
+    let db = TestDatabase::concurrent().await;
     for round in 0..10 {
         let key = RunKey::new(format!("contested-{round}"));
         let store = store_over(&db);
@@ -243,7 +243,7 @@ async fn one_owner_wins_a_contested_lease() {
 /// leave one of them, and the other is a conflict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn racing_appends_store_each_seq_once() {
-    let db = TestDatabase::new().await;
+    let db = TestDatabase::concurrent().await;
     let store = store_over(&db);
     let key = RunKey::new("racing");
     let log = LogId::Coordinator;
@@ -285,7 +285,7 @@ async fn racing_appends_store_each_seq_once() {
 /// stale and none of its records outlives the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deletion_leaves_none_of_a_racing_writers_records() {
-    let db = TestDatabase::new().await;
+    let db = TestDatabase::concurrent().await;
     for round in 0..10 {
         let run_id = RunId::new();
         let key = RunKey::new(run_id.to_string());
