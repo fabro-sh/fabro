@@ -1,5 +1,5 @@
 //! The run store the server holds: the blob table and the run summary
-//! store over one SQLite pool, behind one handle.
+//! store over one database, behind one handle.
 //!
 //! A run's history is Petri's records (`petri_records`) and Fabro's
 //! platform records; its view is the projection the projector commits.

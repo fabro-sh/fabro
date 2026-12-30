@@ -9,12 +9,12 @@ mod support;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fabro_petri::SqliteRunStore;
+use fabro_db::test_support::TestDatabase;
+use fabro_petri::SqlRunStore;
 use fabro_petri::check::Launch;
 use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::runtime::RuntimeSpec;
 use fabro_petri::secrets::VaultSecrets;
-use fabro_store::test_support;
 use fabro_types::SecretType;
 use fabro_vault::Vault;
 use support::{Silent, admit, no_questions, run_request};
@@ -49,11 +49,8 @@ TOKEN = "{{ secrets.TOKEN }}"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_reaches_the_command_and_is_masked_in_every_record() {
     let root = tempfile::tempdir().expect("a temp dir");
-    let pool = test_support::in_memory_pool_with(&[
-        fabro_db::BLOBS_MIGRATION_SQL,
-        fabro_db::PETRI_RECORDS_MIGRATION_SQL,
-    ]);
-    let store = Arc::new(SqliteRunStore::new(pool.clone()));
+    let db = TestDatabase::new().await;
+    let store = Arc::new(SqlRunStore::new((*db).clone()));
     let mut vault = Vault::from_entries(HashMap::new());
     vault
         .set("TOKEN", TOKEN, SecretType::Token, None)
@@ -81,10 +78,14 @@ async fn a_secret_reaches_the_command_and_is_masked_in_every_record() {
         RunStatus::Success,
         "the command saw the secret: {outcome:?}"
     );
-    let records: Vec<String> = sqlx::query_scalar("SELECT record_json FROM petri_records")
-        .fetch_all(&pool)
+    let records: Vec<String> = db
+        .query("SELECT record_json FROM petri_records")
+        .fetch_all()
         .await
-        .expect("the records read");
+        .expect("the records read")
+        .iter()
+        .map(|row| row.try_get("record_json").expect("a record"))
+        .collect();
     assert!(!records.is_empty());
     assert!(
         records.iter().all(|record| !record.contains(TOKEN)),

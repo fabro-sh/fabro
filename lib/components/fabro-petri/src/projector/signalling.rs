@@ -1,6 +1,6 @@
 //! The in-process wake-up: a run store whose appends signal the projector,
 //! for a run that executes in the same process as the projector, over the
-//! SQLite store directly, where no append endpoint is there to signal.
+//! run store directly, where no append endpoint is there to signal.
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use crate::projection;
 
 impl Projector {
     /// A run store whose appends signal this projector: for a run that
-    /// executes in the same process as the projector, over the SQLite store
+    /// executes in the same process as the projector, over the run store
     /// directly, where no append endpoint is there to signal. The signal is
     /// sent after the store's append returned, so the records it covers are
     /// durable before the view sees them.

@@ -51,7 +51,6 @@ use fabro_auth::SqlVaultCredentialSource;
 use fabro_automation::{self, AutomationStore};
 use fabro_config::daemon::ServerDaemon;
 use fabro_config::{LlmLayer, RunLayer, Storage, WorkflowSettingsBuilder};
-use fabro_db::DbPool;
 use fabro_environment::EnvironmentStore;
 use fabro_interview::{
     Answer, AnswerSubmission, ControlInterviewer, Question, WorkerControlEnvelope,
@@ -1156,9 +1155,6 @@ pub struct AppState {
 
     pub(super) server_secrets: ServerSecrets,
     pub(crate) llm_source: Arc<dyn CredentialProvider>,
-    /// The database pool the stores share, for the Petri run store a
-    /// server-process run writes its records through.
-    pub(crate) db_pool: DbPool,
     manifest_run_defaults: RwLock<Arc<RunLayer>>,
     manifest_run_settings: RwLock<std::result::Result<RunNamespace, SharedError>>,
     pub(crate) server_settings: RwLock<Arc<ServerSettings>>,
@@ -1212,7 +1208,7 @@ impl AppState {
     /// The Petri run store the worker endpoints answer from, so a test can
     /// release a lease as an operator would and read who holds one.
     #[must_use]
-    pub fn test_petri_run_store(&self) -> &fabro_petri::SqliteRunStore {
+    pub fn test_petri_run_store(&self) -> &fabro_petri::SqlRunStore {
         self.petri_runs.store()
     }
 
@@ -2555,8 +2551,6 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         automation_materializer_override,
     } = config;
 
-    let db_pool = database.clone_pool();
-    let store_pool = db_pool.clone();
     let automation_migration_db = database.sqly().clone();
     load_store_blocking("automation environment migration", move || async move {
         fabro_automation::backfill_environment_selectors(&automation_migration_db)
@@ -2594,21 +2588,17 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         .context("load mcp servers")?,
     );
     let variables = Arc::new(VariableStore::new(database.sqly().clone()));
-    let petri_runs = PetriRuns::new(db_pool.clone());
-    // Petri's records live on the shared pool; the view tables live where the
-    // run summary store keeps the `runs` row (the same database in the
-    // server, a fixture of its own in a test).
-    let petri_projector = Projector::new(
-        db_pool.clone(),
-        store.run_summary_store().database().clone(),
-    );
+    // The run store's own database: the server's one database, or a fixture
+    // of its own in a test.
+    let petri_runs = PetriRuns::new(run_summaries.database().clone());
+    let petri_projector = Projector::new(run_summaries.database().clone());
     {
         let projector = Arc::clone(&petri_projector);
         store.set_platform_record_hook(Arc::new(move |run_id| projector.signal(run_id)));
     }
     let session_records = Arc::new(RunSessionRecordStore::new(database.sqly().clone()));
     let session_events = Arc::new(RunSessionEventStore::new(database.sqly().clone()));
-    let secret_store = Arc::new(SecretStore::new(db_pool));
+    let secret_store = Arc::new(SecretStore::new(database.clone_pool()));
     let vault = preloaded_vault;
     // Read vault secrets needed for synchronous setup before we wrap the vault in
     // an async lock for the rest of AppState.
@@ -2741,7 +2731,6 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         parent_link_lock: AsyncMutex::new(()),
         server_secrets,
         llm_source,
-        db_pool: store_pool,
         manifest_run_defaults: RwLock::new(current_manifest_run_defaults),
         manifest_run_settings: RwLock::new(current_manifest_run_settings),
         server_settings: RwLock::new(current_server_settings),

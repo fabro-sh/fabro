@@ -15,11 +15,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use fabro_auth::test_support::env_credential_source;
+use fabro_db::test_support::TestDatabase;
 use fabro_llm::test_support::test_catalog;
 use fabro_petri::admission;
 use fabro_petri::check::{self, Bundle, CheckError, CheckRequest, DiagnosticSeverity, Launch};
 use fabro_petri::runtime::{self, RuntimeSpec};
-use fabro_store::{BlobStore, test_support};
+use fabro_store::BlobStore;
 use lithos_llm::catalog::ProviderId;
 use petri_runtime::ir::RuntimeTarget;
 
@@ -115,9 +116,8 @@ async fn the_hello_bundle_is_admitted_and_round_trips_through_the_blob_store() {
         "{:?}",
         admitted.warnings
     );
-    let blobs = BlobStore::new(test_support::in_memory_pool_with(&[
-        fabro_db::BLOBS_MIGRATION_SQL,
-    ]));
+    let db = TestDatabase::new().await;
+    let blobs = BlobStore::new((*db).clone());
     let record = admission::persist(&blobs, &admitted)
         .await
         .expect("the graphs persist");
@@ -470,9 +470,8 @@ async fn dry_run_admission_makes_nested_scopes_local_and_preserves_graph_digests
             assert!(scope.runtime.requirements.is_empty());
         }
     }
-    let blobs = BlobStore::new(test_support::in_memory_pool_with(&[
-        fabro_db::BLOBS_MIGRATION_SQL,
-    ]));
+    let db = TestDatabase::new().await;
+    let blobs = BlobStore::new((*db).clone());
     let record = admission::persist(&blobs, &dry_run)
         .await
         .expect("the graphs persist");

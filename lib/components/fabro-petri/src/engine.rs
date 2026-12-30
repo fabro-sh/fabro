@@ -5,7 +5,7 @@
 //! reaches the run's record through [`HttpRunStore`](crate::HttpRunStore)
 //! with its token, and everything else here is the same as in the server.
 //! The server itself executes a run only under its test override, over
-//! [`SqliteRunStore`](crate::SqliteRunStore) in its own process. Both build
+//! [`SqlRunStore`](crate::SqlRunStore) in its own process. Both build
 //! the runtime the same way the create handler built it for
 //! `Runtime::check`, name the Fabro run id as the run key, and hand the run
 //! to `execution::host`: [`Execution::Start`] runs the admitted graphs
@@ -110,7 +110,7 @@ pub struct RunRequest {
     pub run_dir:     PathBuf,
     pub execution:   Execution,
     /// The run's durable record: the worker's HTTP store, or the server's
-    /// SQLite store under the test override.
+    /// run store under the test override.
     pub store:       Arc<dyn RunStore>,
     pub runtime:     RuntimeSpec,
     /// The sandbox provider Fabro resolved for the run's environment.

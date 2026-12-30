@@ -469,32 +469,11 @@ mod tests {
         (db, store)
     }
 
-    #[expect(
-        dead_code,
-        reason = "kept alive to retain the test database or directory"
-    )]
-    enum ConcurrentFixture {
-        Postgres(TestDatabase),
-        SqliteFile(tempfile::TempDir),
-    }
-
-    /// A store backed by a multi-connection pool on either database:
-    /// PostgreSQL when `FABRO_TEST_DATABASE_URL` is set, otherwise a WAL
-    /// SQLite file database (the in-memory SQLite fixture has one connection
-    /// and would serialize writers in the pool rather than in SQLite).
-    async fn concurrent_store() -> (ConcurrentFixture, AuthSessionStore) {
-        if let Some(db) = TestDatabase::postgres().await {
-            let store = AuthSessionStore::new((*db).clone());
-            (ConcurrentFixture::Postgres(db), store)
-        } else {
-            let dir = tempfile::tempdir().unwrap();
-            let database = fabro_db::Database::connect(dir.path().join("fabro.sqlite3"))
-                .await
-                .unwrap();
-            database.migrate().await.unwrap();
-            let store = AuthSessionStore::new(database.sqly().clone());
-            (ConcurrentFixture::SqliteFile(dir), store)
-        }
+    /// A store whose writers can race.
+    async fn concurrent_store() -> (TestDatabase, AuthSessionStore) {
+        let db = TestDatabase::concurrent().await;
+        let store = AuthSessionStore::new((*db).clone());
+        (db, store)
     }
 
     fn identity(subject: &str) -> IdpIdentity {
@@ -954,7 +933,7 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_rotation_lets_exactly_one_caller_win() {
-        let (_fixture, store) = concurrent_store().await;
+        let (_db, store) = concurrent_store().await;
         let store = Arc::new(store);
         let now = Utc::now();
         open_session(&store, "12345", [0_u8; 32], Duration::days(30)).await;
@@ -1053,7 +1032,7 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_replay_of_spent_token_and_rotation_of_live_token_do_not_deadlock() {
-        let (_fixture, store) = concurrent_store().await;
+        let (_db, store) = concurrent_store().await;
         let store = Arc::new(store);
         let now = Utc::now();
 
@@ -1128,7 +1107,7 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_delete_session_and_rotation_do_not_deadlock() {
-        let (_fixture, store) = concurrent_store().await;
+        let (_db, store) = concurrent_store().await;
         let store = Arc::new(store);
         let now = Utc::now();
 
@@ -1184,7 +1163,7 @@ FOR EACH ROW EXECUTE FUNCTION reject_auth_session_delete()
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_delete_active_session_for_identity_and_rotation_do_not_deadlock() {
-        let (_fixture, store) = concurrent_store().await;
+        let (_db, store) = concurrent_store().await;
         let store = Arc::new(store);
         let now = Utc::now();
 

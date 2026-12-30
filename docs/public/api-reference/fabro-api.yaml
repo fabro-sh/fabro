@@ -11064,7 +11064,7 @@ components:
         locator:
           type: string
           description: Where the run lives, for messages.
-          example: "sqlite database /var/lib/fabro/db/fabro.sqlite3, run `01JNQVR7M0EJ5GKAT2SC4ERS1Z`"
+          example: "Fabro database, run `01JNQVR7M0EJ5GKAT2SC4ERS1Z`"
 
     PetriReleaseRequest:
       description: A release of a Petri run's writer lease by its owner.

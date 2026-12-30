@@ -57,7 +57,7 @@ use fabro_petri::recovery::{self, Recovery, RecoveryRequest};
 use fabro_petri::runtime::{self, RuntimeSpec};
 use fabro_petri::secrets::VaultSecrets;
 use fabro_petri::source::RunSource;
-use fabro_petri::{SqliteRunStore, admission, projection, run_graph};
+use fabro_petri::{admission, projection, run_graph};
 use fabro_static::EnvVars;
 use fabro_store::platform_records::{RunLifecycleKind, RunLifecycleRecord};
 use fabro_types::settings::McpTransport;
@@ -519,7 +519,7 @@ pub(crate) async fn execute(state: Arc<AppState>, run_id: RunId) {
         store: Arc::new(SettlingStore {
             inner: state
                 .petri_projector
-                .observe_store(Arc::new(SqliteRunStore::new(state.db_pool.clone()))),
+                .observe_store(state.petri_runs.shared_store()),
             state: Arc::clone(&state),
         }),
         runtime,
@@ -738,7 +738,7 @@ async fn relaunch(state: &Arc<AppState>, run_id: RunId) -> anyhow::Result<Relaun
     let mode = if held {
         let request = RecoveryRequest::for_run(
             run_id,
-            Arc::new(SqliteRunStore::new(state.db_pool.clone())),
+            state.petri_runs.shared_store(),
             Arc::new(SqlitePlatformRecords::new(Arc::clone(
                 &state.stores.run_summaries,
             ))),
@@ -1003,7 +1003,7 @@ mod tests {
                 RunExecutionMode::Start,
             ),
         );
-        let store = SqliteRunStore::new(state.db_pool.clone());
+        let store = state.petri_runs.shared_store();
         let logs = store
             .open(&RunKey::new(run_id.to_string()), Access::Create {
                 owner: OwnerId::new("in-process"),

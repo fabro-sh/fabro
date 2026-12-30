@@ -6,7 +6,7 @@ over both:
 - **Petri's records.** The engine writes every fact about execution: the run
   starting and finishing, each step's firing, progress, output and outcome, a
   question asked and answered, a scope acquired. Fabro stores them unchanged
-  in `petri_records` through `fabro-petri`'s `SqliteRunStore`, and reads them
+  in `petri_records` through `fabro-petri`'s `SqlRunStore`, and reads them
   through Petri's event contract (`RunEvent`, with its `derived` view).
 - **Platform records.** Facts Fabro knows and Petri does not: the lifecycle
   before and after the engine (`run.created`, `run.lifecycle`, `run.title`,

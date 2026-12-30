@@ -413,6 +413,9 @@ fn store_error_response(run_id: RunId, err: &StoreError) -> Response {
             "petri_record_conflict",
             members([("log", json!(log_id_text(log))), ("seq", json!(seq))]),
         ),
+        StoreError::Backend { cause, .. } if cause.is::<fabro_db::NulCharacter>() => {
+            ApiError::bad_request(cause.to_string())
+        }
         StoreError::Backend { .. } => {
             tracing::error!(
                 run_id = %run_id,
