@@ -20,7 +20,6 @@ anyhow.workspace = true
 chrono.workspace = true
 fabro-config = { path = "../fabro-config" }
 fabro-static = { path = "../fabro-static", optional = true }
-sqlx.workspace = true
 sqly.workspace = true
 tempfile = "3"
 thiserror.workspace = true
@@ -29,4 +28,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 fabro-db = { path = ".", features = ["test-support"] }
+sha2.workspace = true
 tokio = { workspace = true, features = ["macros"] }

@@ -27,7 +27,7 @@ use fabro_types::{
 use fabro_vault::{SecretType, Vault};
 use lithos_llm::catalog::ProviderId;
 use object_store::memory::InMemory as MemoryObjectStore;
-use tokio::runtime::Builder as TokioRuntimeBuilder;
+use tokio::runtime::{Builder as TokioRuntimeBuilder, Runtime};
 use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
@@ -40,7 +40,6 @@ use crate::principal_middleware::{AuthContextSlot, RequestAuthContext};
 use crate::sandbox_access::SandboxInventory;
 use crate::server::{
     self, AppState, AppStateConfig, EnvLookup, ResolvedAppStateSettings, RouterOptions,
-    build_app_state,
 };
 use crate::server_secrets::ServerSecrets;
 #[cfg(test)]
@@ -239,7 +238,7 @@ impl TestAppStateBuilder {
     }
 
     /// Pre-populate the vault file with optional integration secrets (token
-    /// type) before [`build_app_state`] opens it.
+    /// type) before [`build_test_app_state`] opens it.
     pub fn vault_entries<I, K, V>(mut self, entries: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -287,7 +286,7 @@ impl TestAppStateBuilder {
                 store.blobs(),
             ))
         });
-        build_app_state(AppStateConfig {
+        build_test_app_state(AppStateConfig {
             resolved_settings: resolved_runtime_settings_for_tests(
                 self.server_settings,
                 self.manifest_run_defaults,
@@ -784,6 +783,37 @@ pub fn test_auth_mode() -> AuthMode {
         ),
         jwt_issuer: Some("https://fabro.test".to_string()),
     })
+}
+
+/// Keep pooled connections on a live runtime even after a synchronous
+/// builder returns to the test's own (possibly single-threaded) runtime.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "avoid nesting Tokio runtimes in sync test builders"
+)]
+pub(crate) fn block_on<F: Future + Send + 'static>(future: F) -> F::Output
+where
+    F::Output: Send + 'static,
+{
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        TokioRuntimeBuilder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("test database runtime")
+    });
+    std::thread::spawn(move || runtime.block_on(future))
+        .join()
+        .expect("test database task")
+}
+
+pub(crate) fn build_test_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppState>> {
+    block_on(server::build_app_state(config))
+}
+
+pub fn test_app_database(state: &AppState) -> sqly::Database {
+    state.test_config_database.clone()
 }
 
 pub fn build_test_router(state: Arc<AppState>) -> Router {

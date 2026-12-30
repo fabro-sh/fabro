@@ -213,3 +213,38 @@ fn with_database(server_url: &str, database: &str) -> String {
 fn leak(sql: String) -> &'static str {
     Box::leak(sql.into_boxed_str())
 }
+
+#[tokio::test]
+async fn postgres_startup_reopens_the_selected_database_without_local_files() -> anyhow::Result<()>
+{
+    let Some(server) = postgres_server_url() else {
+        return Ok(());
+    };
+    let fixture = TestDatabase::create_postgres(server.clone()).await;
+    let name: String = fixture
+        .query("SELECT current_database() AS name")
+        .fetch_one()
+        .await?
+        .try_get("name")?;
+    let url = with_database(&server, &name);
+    let root = tempfile::tempdir()?;
+    let storage = fabro_config::Storage::new(root.path());
+    let database = Database::open_with_url(&storage, Some(&url)).await?;
+    database.health_check().await?;
+    database
+        .sqly()
+        .query("INSERT INTO blobs (hash, data) VALUES ($1, $2)")
+        .bind("b".repeat(64))
+        .bind(vec![0_u8, 255])
+        .execute()
+        .await?;
+    database.sqly().close().await;
+    let data: Vec<u8> = fixture
+        .query("SELECT data FROM blobs")
+        .fetch_one()
+        .await?
+        .try_get("data")?;
+    assert_eq!(data, [0, 255]);
+    assert!(!storage.sqlite_path().exists());
+    Ok(())
+}

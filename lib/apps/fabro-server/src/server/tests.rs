@@ -86,33 +86,20 @@ fn test_environment_store(
 ) -> (tempfile::TempDir, EnvironmentStore) {
     let temp = tempfile::tempdir().expect("environment store tempdir should be created");
     let db_path = temp.path().join("fabro.sqlite3");
-    let db = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("environment store setup runtime should build");
-        runtime.block_on(async move {
-            let database = fabro_db::Database::connect(db_path)
-                .await
-                .expect("test environment database should connect");
-            database
-                .migrate()
-                .await
-                .expect("test environment database should migrate");
-            if let Some(provider) = default_provider {
-                fabro_environment::seed_default_environment(database.sqly(), provider)
-                    .await
-                    .expect("test default environment should seed");
-            }
-            database.sqly().clone()
-        })
-    })
-    .join()
-    .expect("environment store setup thread should not panic");
-    let store = load_store_blocking("environment store", move || async move {
-        EnvironmentStore::load(db, local_enabled)
+    let store = block_on(async move {
+        let database = fabro_db::Database::connect(db_path)
             .await
-            .map_err(anyhow::Error::new)
+            .expect("test environment database should connect");
+        database
+            .migrate()
+            .await
+            .expect("test environment database should migrate");
+        if let Some(provider) = default_provider {
+            fabro_environment::seed_default_environment(database.sqly(), provider)
+                .await
+                .expect("test default environment should seed");
+        }
+        EnvironmentStore::load(database.sqly().clone(), local_enabled).await
     })
     .expect("test environment store should load");
     (temp, store)
@@ -121,29 +108,16 @@ fn test_environment_store(
 fn test_mcp_server_store() -> (tempfile::TempDir, McpServerStore) {
     let temp = tempfile::tempdir().expect("MCP server store tempdir should be created");
     let db_path = temp.path().join("fabro.sqlite3");
-    let db = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("MCP server store setup runtime should build");
-        runtime.block_on(async move {
-            let database = fabro_db::Database::connect(db_path)
-                .await
-                .expect("test MCP server database should connect");
-            database
-                .migrate()
-                .await
-                .expect("test MCP server database should migrate");
-            database.sqly().clone()
-        })
-    })
-    .join()
-    .expect("MCP server store setup thread should not panic");
     let mcps_dir = temp.path().join("mcps");
-    let store = load_store_blocking("MCP server store", move || async move {
-        McpServerStore::open(db, mcps_dir)
+    let store = block_on(async move {
+        let database = fabro_db::Database::connect(db_path)
             .await
-            .map_err(anyhow::Error::new)
+            .expect("test MCP server database should connect");
+        database
+            .migrate()
+            .await
+            .expect("test MCP server database should migrate");
+        McpServerStore::open(database.sqly().clone(), mcps_dir).await
     })
     .expect("test MCP server store should load");
     (temp, store)
@@ -2292,7 +2266,7 @@ fn slack_app_state_with_settings_and_secret_sources(
     for (name, value, secret_type) in vault_entries {
         vault.set(name, value, *secret_type, None).unwrap();
     }
-    build_app_state(AppStateConfig {
+    build_test_app_state(AppStateConfig {
         resolved_settings: resolved_runtime_settings_for_tests(
             settings,
             RunLayer::default(),
@@ -5303,7 +5277,7 @@ fn create_github_token_app_state_with_env_lookup_and_llm_catalog_settings(
         worker_runtime: None,
         automation_materializer_override: None,
     };
-    build_app_state(config).expect("test app state should build")
+    build_test_app_state(config).expect("test app state should build")
 }
 
 #[tokio::test]
@@ -11144,7 +11118,7 @@ methods = ["dev-token"]
     let database = test_database_for_vault_path(&vault_path).expect("test database should build");
     let preloaded_vault = crate::test_support::test_secret_snapshot(&database)
         .expect("test secret snapshot should build");
-    let Err(err) = build_app_state(AppStateConfig {
+    let Err(err) = build_test_app_state(AppStateConfig {
         resolved_settings: resolved_runtime_settings_for_tests(
             server_settings,
             RunLayer::default(),
@@ -11199,7 +11173,7 @@ fn slack_service_respects_disabled_server_config_even_with_vault_tokens() {
         )
         .unwrap();
 
-    let state = build_app_state(AppStateConfig {
+    let state = build_test_app_state(AppStateConfig {
         resolved_settings: resolved_runtime_settings_for_tests(
             settings,
             RunLayer::default(),

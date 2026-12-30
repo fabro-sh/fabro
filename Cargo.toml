@@ -22,9 +22,7 @@ croner = "3.0.1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
-# sqly: one query path for SQLite and PostgreSQL. Stores move onto it from
-# sqlx one at a time; until then fabro-db opens both on the same SQLite file.
+# sqly: one query path for SQLite and PostgreSQL.
 # Pinned by commit until sqly tags a version.
 sqly = { git = "https://github.com/lithoscomputer/sqly", rev = "033f773543e87bf47373ff8a0412655193469a1f", features = ["sqlite", "postgres", "migrate"] }
 tokio = { version = "1", features = ["full"] }
