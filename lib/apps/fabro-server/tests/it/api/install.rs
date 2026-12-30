@@ -923,6 +923,47 @@ async fn runtime_object_store_finish_removes_managed_aws_keys_but_keeps_unmarked
 }
 
 #[tokio::test]
+async fn install_finish_rejects_nul_before_writing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    let config_path = dir.path().join("settings.toml");
+    let app = build_install_router(InstallAppState::for_test_with_paths(
+        "test-install-token",
+        dir.path(),
+        &config_path,
+    ));
+    configure_token_install(&app, "test-install-token").await;
+    put_install_sandbox(
+        &app,
+        "test-install-token",
+        r#"{"provider":"daytona","api_key":"private-marker\u0000key"}"#,
+    )
+    .await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/install/finish")
+                .header("authorization", "Bearer test-install-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_json(response, StatusCode::BAD_REQUEST, "POST /install/finish").await;
+    assert_eq!(
+        body["errors"][0]["detail"],
+        "value contains a NUL character"
+    );
+    assert!(!body.to_string().contains("private-marker"));
+    assert!(!storage.runtime_directory().env_path().exists());
+    assert!(!storage.runtime_directory().dev_token_path().exists());
+    assert!(!config_path.exists());
+    assert!(!storage.sqlite_path().exists());
+}
+
+#[tokio::test]
 async fn token_install_finish_persists_settings_env_and_vault() {
     let temp_dir = tempfile::tempdir().unwrap();
     let config_path = temp_dir.path().join("settings.toml");

@@ -1663,6 +1663,14 @@ async fn post_install_finish(
         }
     }
 
+    // persist_direct writes server.env before applying the vault batch.
+    // Reject invalid credentials before any install files change.
+    for secret in &vault_secrets {
+        if let Err(err) = fabro_db::reject_nul("value", &secret.value) {
+            return install_error_response(StatusCode::BAD_REQUEST, err.to_string());
+        }
+    }
+
     let settings_toml = match toml::to_string_pretty(&settings_doc) {
         Ok(value) => value,
         Err(err) => {
