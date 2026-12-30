@@ -74,6 +74,7 @@ async fn create_secret(
         Err(SecretStoreError::InvalidOauth { .. }) => {
             ApiError::bad_request("invalid oauth credential JSON").into_response()
         }
+        Err(SecretStoreError::Nul(err)) => ApiError::bad_request(err.to_string()).into_response(),
         Err(err) => secret_store_error(&err),
     }
 }

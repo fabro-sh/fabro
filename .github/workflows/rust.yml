@@ -259,7 +259,7 @@ jobs:
             fabro-store
             fabro-mcp-store
             fabro-variable
-            # fabro-vault
+            fabro-vault
           )
           cargo nextest run --locked --profile ci --status-level slow "${crates[@]/#/--package=}"
 
