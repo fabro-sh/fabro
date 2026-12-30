@@ -8,8 +8,8 @@
 //!
 //! What lives here, as the integration plan lands it:
 //!
-//! - [`SqliteRunStore`]: Petri's run store over Fabro's SQLite database, so a
-//!   run's records are its source of truth in Fabro's tables;
+//! - [`SqlRunStore`]: Petri's run store over Fabro's database, so a run's
+//!   records are its source of truth in Fabro's tables;
 //! - [`runtime`]: the Petri runtime Fabro assembles, at create time and at
 //!   execution;
 //! - [`providers`]: lazy in-process Host, Docker and Daytona factories, sharing
@@ -95,4 +95,4 @@ pub mod test_support;
 pub mod workspace;
 
 pub use http_store::HttpRunStore;
-pub use run_store::SqliteRunStore;
+pub use run_store::SqlRunStore;

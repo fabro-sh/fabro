@@ -1226,11 +1226,9 @@ mod tests {
             "unexpected missing-workflow error: {error:?}"
         );
 
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_lazy("sqlite::memory:")
-            .unwrap();
-        pool.close().await;
-        let failing_store = WorkflowVersionStore::new(Arc::new(fabro_store::BlobStore::new(pool)));
+        let failing = fabro_store::test_support::test_database();
+        failing.run_summary_store().database().close().await;
+        let failing_store = WorkflowVersionStore::new(failing.blobs());
         let error = production_materializer(
             temp.path(),
             failing_store,

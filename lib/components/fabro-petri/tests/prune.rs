@@ -15,13 +15,13 @@ mod support;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use fabro_db::test_support::TestDatabase;
 use fabro_petri::check::Launch;
 use fabro_petri::engine::{self, RunStatus};
 use fabro_petri::providers::SandboxProviderConfig;
 use fabro_petri::prune::{PruneError, PruneRequest, prune};
 use fabro_petri::runtime::RuntimeSpec;
-use fabro_petri::{SqliteRunStore, petri};
-use fabro_store::test_support;
+use fabro_petri::{SqlRunStore, petri};
 use fabro_types::SandboxProviderKind;
 use support::{Silent, admit, no_questions, run_request};
 
@@ -74,7 +74,7 @@ fn workspace(run_dir: &std::path::Path) -> Option<PathBuf> {
 
 /// The state of each lease in the run's resource log, latest record per
 /// lease.
-async fn lease_states(store: &SqliteRunStore, run_id: &str) -> Vec<String> {
+async fn lease_states(store: &SqlRunStore, run_id: &str) -> Vec<String> {
     let logs = petri::RunStore::open(store, &petri::RunKey::new(run_id), petri::Access::Read)
         .await
         .expect("the run opens for reading");
@@ -98,11 +98,8 @@ async fn lease_states(store: &SqliteRunStore, run_id: &str) -> Vec<String> {
 async fn a_finished_runs_host_workspace_is_deleted_once_and_a_held_run_is_refused() {
     let root = tempfile::tempdir().expect("a temp dir");
     let run_dir = root.path().join("run");
-    let pool = test_support::in_memory_pool_with(&[
-        fabro_db::BLOBS_MIGRATION_SQL,
-        fabro_db::PETRI_RECORDS_MIGRATION_SQL,
-    ]);
-    let store = Arc::new(SqliteRunStore::new(pool.clone()));
+    let db = TestDatabase::new().await;
+    let store = Arc::new(SqlRunStore::new((*db).clone()));
     let runtime = RuntimeSpec::default();
     let graphs = admit(
         &[

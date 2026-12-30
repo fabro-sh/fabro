@@ -2,7 +2,7 @@
 //!
 //! A worker reaches its run's Petri records over the API
 //! (`/api/v1/runs/{id}/petri/*`, `server::handler::petri`), and the server
-//! answers from one `SqliteRunStore` over its pool. The store's lease is
+//! answers from one `SqlRunStore` over its database. The store's lease is
 //! held by a handle, so the server keeps the handle a worker opened, keyed
 //! by the run and the worker's owner id, for as long as the worker's lease
 //! should last: until the worker releases it, or until the server observes
@@ -19,23 +19,23 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use fabro_db::DbPool;
-use fabro_petri::SqliteRunStore;
+use fabro_petri::SqlRunStore;
 use fabro_petri::petri::{Access, OwnerId, RunKey, RunLogs, RunStore as _, StoreError};
 use fabro_types::RunId;
 use fabro_util::sync;
+use sqly::Database;
 use tracing::debug;
 
 pub(crate) struct PetriRuns {
-    store:   Arc<SqliteRunStore>,
+    store:   Arc<SqlRunStore>,
     /// The writer handle each worker holds open, by run and owner.
     handles: Mutex<HashMap<(RunId, OwnerId), Arc<dyn RunLogs>>>,
 }
 
 impl PetriRuns {
-    pub(crate) fn new(pool: DbPool) -> Self {
+    pub(crate) fn new(db: Database) -> Self {
         Self {
-            store:   Arc::new(SqliteRunStore::new(pool)),
+            store:   Arc::new(SqlRunStore::new(db)),
             handles: Mutex::default(),
         }
     }
@@ -45,7 +45,7 @@ impl PetriRuns {
     /// instance matters: a handle dropped here has its lease release
     /// awaited by this store's next open, so a prune right after
     /// [`worker_exited`](Self::worker_exited) finds the lease free.
-    pub(crate) fn shared_store(&self) -> Arc<SqliteRunStore> {
+    pub(crate) fn shared_store(&self) -> Arc<SqlRunStore> {
         Arc::clone(&self.store)
     }
 
@@ -56,7 +56,7 @@ impl PetriRuns {
 
     /// The store itself, for an operator's release and for inspection.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn store(&self) -> &SqliteRunStore {
+    pub(crate) fn store(&self) -> &SqlRunStore {
         &self.store
     }
 
@@ -1323,13 +1323,10 @@ mod tests {
             .unwrap()
             .len();
             assert_eq!(after_count, platform_count);
-            let (rebuilt, _, _) = fabro_petri::test_support::rebuild(
-                &state.db_pool,
-                state.stores.run_summaries.database(),
-                run_id,
-            )
-            .await
-            .unwrap();
+            let (rebuilt, _, _) =
+                fabro_petri::test_support::rebuild(state.stores.run_summaries.database(), run_id)
+                    .await
+                    .unwrap();
             let rebuilt = rebuilt.unwrap();
             assert_eq!(rebuilt.status, expected);
             assert_eq!(

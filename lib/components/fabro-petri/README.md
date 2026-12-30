@@ -13,7 +13,7 @@ Fabro crate reaches the engine through what this crate exports.
 
 Every adapter the integration plan describes lands here.
 
-- `SqliteRunStore`: Petri's `RunStore` and `RunLogs` over Fabro's SQLite
+- `SqlRunStore`: Petri's `RunStore` and `RunLogs` over Fabro's
   database, so a run's records live in Fabro's tables (`petri_runs` for the
   run and its writer lease, `petri_records` for every record of every log,
   and the shared `blobs` table). The module docs state the lease and append
@@ -38,7 +38,7 @@ Every adapter the integration plan describes lands here.
   lifetime, not the run: the conclusion is `Interrupted`, and the run
   resumes from its records. The run's worker process runs it over
   `HttpRunStore`; the server runs it in its own process only under its
-  test override, over `SqliteRunStore`. The caller supplies the
+  test override, over `SqlRunStore`. The caller supplies the
   interviewer, and the secret provider and blob table when it has them.
 - `interview`: Petri's `Interviewer` over Fabro's questions API and the
   worker's control channel. A question has one id in Fabro, Petri's own
@@ -63,13 +63,13 @@ Every adapter the integration plan describes lands here.
   leaves the records for the table under `blob://sha256/<hex>`.
 - `HttpRunStore`: the same store as a run's worker process reaches it, over
   the server's `/api/v1/runs/{id}/petri/*` endpoints with the worker's token.
-  The server answers from its `SqliteRunStore`, so the lease and the
+  The server answers from its `SqlRunStore`, so the lease and the
   `(log, seq)` rule are the store's; this layer carries requests, resends a
   request whose reply was lost, maps the server's error codes back to
   `StoreError`, and, for a worker, takes every lease for the worker's launch
   id. The module docs state the rules.
 - `petri`: the Petri store vocabulary re-exported for the server, which
-  answers the worker endpoints from a `SqliteRunStore` without naming a Petri
+  answers the worker endpoints from a `SqlRunStore` without naming a Petri
   package in its own manifest.
 - `projection`: the fold of a Petri run's public events (`replay_since` over
   its records) and Fabro's platform records (`fabro-store`'s
@@ -196,10 +196,11 @@ Integration tests live under `tests/`:
   (`unsupported.workflow_toml.key`, named in `workflow.toml`) and, with a
   model client over the test catalog, an unknown model
   (`attractor.model.unknown`). No sandbox is acquired.
-- `sqlite_store.rs` runs Petri's store conformance suite
-  (`petri_testkit::run_store::conformance`) against `SqliteRunStore`, plus the
-  operator release, lease exclusivity, a crash between appends, and blob
-  interoperation with Fabro's `BlobStore`.
+- `run_store.rs` runs Petri's store conformance suite
+  (`petri_testkit::run_store::conformance`) against `SqlRunStore`, plus the
+  operator release, lease exclusivity, racing writers, a deletion under a
+  writer, a crash between appends, and blob interoperation with Fabro's
+  `BlobStore`.
 - `hooks.rs` runs command-only bundles through the engine assembly with
   Fabro's hooks over the memory store, in-memory platform records and an
   in-memory blob table and separate local artifact store: every finish is
@@ -213,7 +214,7 @@ Integration tests live under `tests/`:
   posted id, two parallel gates each bound to their own answer, an expiry
   with the gate's default, an auto-approved run, and a cancelled run.
 - `secrets.rs` resolves a `{{ secrets.NAME }}` reference from a vault into
-  a command's environment over `SqliteRunStore` and checks the value is in
+  a command's environment over `SqlRunStore` and checks the value is in
   no `petri_records` row while the masked output is.
 - `blobs.rs` offloads a command's large output to the `blobs` table and
   reads it back by the `blob://sha256/<hex>` reference a record carries.

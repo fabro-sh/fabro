@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use fabro_db::DbPool;
 use fabro_store::platform_records::{PlatformRecordStore, now_ms};
 use fabro_store::{
     PlatformRecord, PlatformRecordKind, RunProjection, StagePosition, StoredPlatformRecord,
@@ -28,7 +27,7 @@ pub use petri_testkit::run_store;
 use sqly::Database;
 use tracing::warn;
 
-use crate::SqliteRunStore;
+use crate::SqlRunStore;
 use crate::blobs::Blobs;
 use crate::platform_records::{PlatformRecordError, PlatformRecords};
 use crate::projection::RunView;
@@ -143,15 +142,13 @@ impl PlatformRecords for MemoryPlatformRecords {
 
 /// The run's projection rebuilt from its records alone, with nothing
 /// stored: what a fresh projector would commit over the same records. A test
-/// compares it with the live view. `records` and `views` are what
-/// [`Projector::new`] takes.
+/// compares it with the live view.
 pub async fn rebuild(
-    records: &DbPool,
-    views: &Database,
+    db: &Database,
     run_id: RunId,
 ) -> Result<(Option<RunProjection>, Positions, u64), ProjectError> {
-    let store = SqliteRunStore::new(records.clone());
-    let platform = PlatformRecordStore::new(views.clone());
+    let store = SqlRunStore::new(db.clone());
+    let platform = PlatformRecordStore::new(db.clone());
     let key = RunKey::new(run_id.to_string());
     let platform_records = platform.read(&run_id).await.map_err(ProjectError::Store)?;
     let events = match store.open(&key, Access::Read).await {

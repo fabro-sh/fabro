@@ -22,7 +22,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use fabro_api::types as api;
 use fabro_config::Storage;
-use fabro_petri::SqliteRunStore;
 use fabro_petri::fork::{self as petri_fork, ForkError, ForkRequest};
 use fabro_petri::petri::RunStore;
 use fabro_petri::platform_records::SqlitePlatformRecords;
@@ -288,7 +287,7 @@ async fn fork_at(
     let position = petri_fork::position(resolved.position.execution, resolved.position.firing);
     let store: Arc<dyn RunStore> = state
         .petri_projector
-        .observe_store(Arc::new(SqliteRunStore::new(state.db_pool.clone())));
+        .observe_store(state.petri_runs.shared_store());
     petri_fork::check(store.as_ref(), id, position)
         .await
         .map_err(|err| fork_error(&err))?;

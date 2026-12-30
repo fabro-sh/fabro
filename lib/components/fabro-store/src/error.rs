@@ -8,8 +8,6 @@ pub enum Error {
     ObjectStore(#[from] object_store::Error),
     #[error("Serialization error: {0}")]
     Serde(#[from] serde_json::Error),
-    #[error("SQLite error: {0}")]
-    Sqlite(#[from] sqlx::Error),
     #[error("database error: {0}")]
     Db(#[from] sqly::Error),
     #[error(transparent)]

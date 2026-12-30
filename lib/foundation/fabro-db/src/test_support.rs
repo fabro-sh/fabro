@@ -13,15 +13,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fabro_static::EnvVars;
+use tempfile::TempDir;
 use tokio::runtime::Builder;
 
-use crate::schema;
+use crate::{Database, schema};
 
 /// A migrated database that exists until the fixture drops. Dereferences to
 /// the [`sqly::Database`].
 pub struct TestDatabase {
-    db:       sqly::Database,
-    postgres: Option<PostgresDatabase>,
+    db:          sqly::Database,
+    postgres:    Option<PostgresDatabase>,
+    /// Holds the SQLite file of [`TestDatabase::concurrent`].
+    _sqlite_dir: Option<TempDir>,
 }
 
 /// A PostgreSQL database the fixture created, and the statement that drops
@@ -40,13 +43,41 @@ impl TestDatabase {
         }
     }
 
+    /// For tests whose writers race: on PostgreSQL when
+    /// `FABRO_TEST_DATABASE_URL` is set, else on a SQLite file opened as the
+    /// server opens it. The in-memory database of [`TestDatabase::new`] has
+    /// one connection, so writers there take turns in the pool and never meet
+    /// in SQLite.
+    pub async fn concurrent() -> Self {
+        if let Some(postgres) = Self::postgres().await {
+            return postgres;
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        let database = Database::connect(dir.path().join("fabro.sqlite3"))
+            .await
+            .expect("a SQLite database file opens");
+        database
+            .migrate()
+            .await
+            .expect("the test database migrates");
+        Self {
+            db:          database.sqly().clone(),
+            postgres:    None,
+            _sqlite_dir: Some(dir),
+        }
+    }
+
     /// On an in-memory SQLite database, whatever the environment says.
     pub async fn sqlite() -> Self {
         let db = sqly::Database::connect(sqly::SqliteOptions::in_memory())
             .await
             .expect("an in-memory SQLite database opens");
         migrate(&db).await;
-        Self { db, postgres: None }
+        Self {
+            db,
+            postgres: None,
+            _sqlite_dir: None,
+        }
     }
 
     /// On a new PostgreSQL database, or `None` when
@@ -94,6 +125,7 @@ impl TestDatabase {
                 server_url,
                 drop_sql,
             }),
+            _sqlite_dir: None,
         };
         migrate(&fixture.db).await;
         fixture

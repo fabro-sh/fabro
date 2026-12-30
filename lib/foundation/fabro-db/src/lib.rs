@@ -26,18 +26,11 @@ pub use text::{NulCharacter, reject_nul};
 /// does this by default with this threshold; sqly only when asked.
 const SLOW_STATEMENT_THRESHOLD: Duration = Duration::from_secs(1);
 
+/// sqlx's own default, which the stores ran with before they moved to sqly;
+/// sqly's is 5.
+const SQLY_MAX_CONNECTIONS: u32 = 10;
+
 pub type DbPool = sqlx::SqlitePool;
-
-// The schema of each table, as the sqlx migrations that the baseline in
-// `migrations/` replaced created it. Fixtures in other crates install these
-// to get one production table without a filesystem path into this crate.
-
-/// The blob-table migration (`blobs`).
-pub const BLOBS_MIGRATION_SQL: &str = include_str!("../sqlx-migrations/2026081301_blobs.sql");
-
-/// The Petri run record migration (`petri_runs`, `petri_records`).
-pub const PETRI_RECORDS_MIGRATION_SQL: &str =
-    include_str!("../sqlx-migrations/2026091701_petri_records.sql");
 
 /// Fabro's SQLite database, open through both sqlx, which the stores still
 /// query, and sqly, which runs the schema migrations and takes over the
@@ -84,6 +77,7 @@ impl Database {
         // which would otherwise grow every future that opens the database.
         let sqly = Box::pin(
             sqly::Database::builder()
+                .max_connections(SQLY_MAX_CONNECTIONS)
                 .log_slow_statements(SLOW_STATEMENT_THRESHOLD)
                 .connect(
                     sqly::SqliteOptions::new(path)

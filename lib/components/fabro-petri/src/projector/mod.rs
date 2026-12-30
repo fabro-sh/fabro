@@ -4,7 +4,7 @@
 //! # Commit rule
 //!
 //! Records first. Petri's append (the worker's append endpoint, then
-//! `SqliteRunStore::append`) and a platform record's insert are the
+//! `SqlRunStore::append`) and a platform record's insert are the
 //! durability boundaries, and both return before any view work. A view pass
 //! then reads what is committed, folds the items past the positions the
 //! view last committed, and writes the derived rows in one later
@@ -64,7 +64,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fabro_db::{DbPool, LockScope};
+use fabro_db::LockScope;
 use fabro_store::platform_records::{PlatformRecordStore, now_ms};
 use fabro_store::{RunProjection, RunSummaryStore};
 use fabro_types::{RunId, RunStreamItem};
@@ -81,7 +81,7 @@ use tracing::{debug, info, warn};
 
 use self::cache::{Caches, IDLE, RunCache};
 use self::stream::StreamRow;
-use crate::SqliteRunStore;
+use crate::SqlRunStore;
 use crate::projection::{self, FoldState, RecordHealth, RunView};
 
 /// The positions a view committed: the last event consumed per Petri log,
@@ -189,9 +189,7 @@ pub struct StartupReport {
 pub enum ProjectError {
     #[error("the run's Petri record could not be opened")]
     Open(#[source] StoreError),
-    #[error("the run's Petri records could not be read or deleted")]
-    Records(#[source] sqlx::Error),
-    #[error("the projection tables could not be read or written")]
+    #[error("the run's records or projection tables could not be read or written")]
     Database(#[from] sqly::Error),
     #[error("the platform records could not be read or written")]
     Store(#[source] fabro_store::Error),
@@ -216,15 +214,12 @@ struct Slot {
     pending: bool,
 }
 
-/// The projector over one database: the sqlx pool Petri's records are read
-/// from, and the sqly database the view tables (`platform_records`,
-/// `petri_projection`, `petri_stream`, `runs`) are read and written on. In
-/// the server both open the one database; a test may hand it the run
-/// summary store's own database for the views.
+/// The projector over the database that holds both Petri's records and the
+/// view tables (`platform_records`, `petri_projection`, `petri_stream`,
+/// `runs`).
 pub struct Projector {
-    records:           DbPool,
-    views:             Database,
-    store:             SqliteRunStore,
+    db:                Database,
+    store:             SqlRunStore,
     platform:          PlatformRecordStore,
     slots:             Mutex<HashMap<RunId, Slot>>,
     /// One pass at a time per run (a signalled pass and the startup pass
@@ -248,16 +243,13 @@ impl std::fmt::Debug for Projector {
 }
 
 impl Projector {
-    /// A projector over `records`, the pool Petri's records live in, and
-    /// `views`, the database the view tables live in; both migrated. The
-    /// server passes both sides of its one database.
+    /// A projector over a migrated database.
     #[must_use]
-    pub fn new(records: DbPool, views: Database) -> Arc<Self> {
+    pub fn new(db: Database) -> Arc<Self> {
         Arc::new(Self {
-            store: SqliteRunStore::new(records.clone()),
-            platform: PlatformRecordStore::new(views.clone()),
-            records,
-            views,
+            store: SqlRunStore::new(db.clone()),
+            platform: PlatformRecordStore::new(db.clone()),
+            db,
             slots: Mutex::default(),
             caches: Caches::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -283,7 +275,7 @@ impl Projector {
         after: u64,
         limit: usize,
     ) -> Result<Vec<RunStreamItem>, ProjectError> {
-        stream::stream_after(&self.views, run_id, after, limit).await
+        stream::stream_after(&self.db, run_id, after, limit).await
     }
 
     /// Delete everything the store and the view tables hold for the run:
@@ -297,11 +289,20 @@ impl Projector {
         let mut cache = pass.lock().await;
         *cache = None;
         let id = run_id.to_string();
-        let mut views = self.views.begin_write().await?;
-        fabro_db::lock_scope(&mut views, LockScope::Run(&id)).await?;
+        let mut tx = self.db.begin_write().await?;
+        fabro_db::lock_scope(&mut tx, LockScope::Run(&id)).await?;
+        // The run row goes first: deleting it waits for an append in flight,
+        // which holds the row, so the records deleted next include that
+        // append's. Every later append finds no lease and stores nothing.
+        for delete in [
+            "DELETE FROM petri_runs WHERE run_id = $1",
+            "DELETE FROM petri_records WHERE run_id = $1",
+        ] {
+            tx.query(delete).bind(&id).execute().await?;
+        }
         // A final pass can put the summary back if it is deleted before
         // taking the pass lock. Delete all the rows write_view commits here.
-        RunSummaryStore::delete_petri_run_row(&mut views, &run_id)
+        RunSummaryStore::delete_petri_run_row(&mut tx, &run_id)
             .await
             .map_err(ProjectError::Store)?;
         for delete in [
@@ -309,21 +310,9 @@ impl Projector {
             "DELETE FROM petri_projection WHERE run_id = $1",
             "DELETE FROM platform_records WHERE run_id = $1",
         ] {
-            views.query(delete).bind(&id).execute().await?;
+            tx.query(delete).bind(&id).execute().await?;
         }
-        views.commit().await?;
-        let mut records = self.records.begin().await.map_err(ProjectError::Records)?;
-        for delete in [
-            "DELETE FROM petri_records WHERE run_id = ?",
-            "DELETE FROM petri_runs WHERE run_id = ?",
-        ] {
-            sqlx::query(delete)
-                .bind(&id)
-                .execute(&mut *records)
-                .await
-                .map_err(ProjectError::Records)?;
-        }
-        records.commit().await.map_err(ProjectError::Records)?;
+        tx.commit().await?;
         sync::lock(&self.slots).remove(&run_id);
         Ok(())
     }
@@ -332,7 +321,7 @@ impl Projector {
     /// pass has committed a view for it.
     pub async fn stream_head(&self, run_id: RunId) -> Result<Option<u64>, ProjectError> {
         let head: Option<i64> = self
-            .views
+            .db
             .query("SELECT stream_seq FROM petri_projection WHERE run_id = $1")
             .bind(run_id.to_string())
             .fetch_optional()
@@ -421,20 +410,18 @@ impl Projector {
     /// Petri record, and the runs with platform records. Runs whose view
     /// already covers every committed record are skipped cheaply.
     pub async fn startup_pass(&self) -> Result<StartupReport, ProjectError> {
-        let mut ids: Vec<String> = sqlx::query_scalar("SELECT run_id FROM petri_runs")
-            .fetch_all(&self.records)
-            .await
-            .map_err(ProjectError::Records)?;
-        for row in self
-            .views
-            .query("SELECT DISTINCT run_id FROM platform_records")
+        // UNION drops the duplicates.
+        let ids = self
+            .db
+            .query(
+                "SELECT run_id FROM petri_runs UNION SELECT run_id FROM platform_records ORDER BY \
+                 run_id",
+            )
             .fetch_all()
             .await?
-        {
-            ids.push(row.try_get("run_id")?);
-        }
-        ids.sort();
-        ids.dedup();
+            .iter()
+            .map(|row| row.try_get("run_id"))
+            .collect::<sqly::Result<Vec<String>>>()?;
         let mut report = StartupReport::default();
         for id in ids {
             let Some(run_id) = projection::run_id_of(&id) else {
@@ -477,7 +464,7 @@ impl Projector {
         let mut slot = pass.lock().await;
         // The view tables are the source of truth: a cache that no longer
         // describes them (another projector committed a pass) is dropped.
-        let (positions, stream_seq) = stored_positions(&self.views, run_id)
+        let (positions, stream_seq) = stored_positions(&self.db, run_id)
             .await?
             .unwrap_or_default();
         let mut run = match slot.take() {
@@ -684,7 +671,7 @@ impl Projector {
         platform_head_seen: u64,
     ) -> Result<bool, ProjectError> {
         let run_key = run_id.to_string();
-        let mut tx = self.views.begin_write().await?;
+        let mut tx = self.db.begin_write().await?;
         // An append to the run's platform records takes the same lock, so
         // none lands between this read of their head and the commit.
         fabro_db::lock_scope(&mut tx, LockScope::Run(&run_key)).await?;
@@ -743,7 +730,7 @@ impl Projector {
     /// The stored view of the run, or an empty one.
     async fn load_view(&self, run_id: &RunId) -> Result<StoredView, ProjectError> {
         let row = self
-            .views
+            .db
             .query(
                 "SELECT projection_json, fold_json, positions_json, stream_seq FROM \
                  petri_projection WHERE run_id = $1",
@@ -778,18 +765,21 @@ impl Projector {
     async fn petri_heads(&self, run_id: &RunId) -> Result<Vec<(String, u64)>, ProjectError> {
         // The coordinator log and the execution logs are what the projection
         // reads; the resources log is the sandbox ledger and has no events.
-        let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT log, MAX(seq) FROM petri_records WHERE run_id = ? AND (log = 'coordinator' \
-             OR log LIKE 'execution %') GROUP BY log",
-        )
-        .bind(run_id.to_string())
-        .fetch_all(&self.records)
-        .await
-        .map_err(ProjectError::Records)?;
-        Ok(rows
-            .into_iter()
-            .map(|(log, seq)| (log, u64::try_from(seq).unwrap_or(0)))
-            .collect())
+        let rows = self
+            .db
+            .query(
+                "SELECT log, MAX(seq) AS head FROM petri_records WHERE run_id = $1 AND (log = \
+                 'coordinator' OR log LIKE 'execution %') GROUP BY log",
+            )
+            .bind(run_id.to_string())
+            .fetch_all()
+            .await?;
+        rows.iter()
+            .map(|row| {
+                let head: i64 = row.try_get("head")?;
+                Ok((row.try_get("log")?, u64::try_from(head).unwrap_or(0)))
+            })
+            .collect()
     }
 
     /// Whether the run's record is whole: a replay failure says no with its

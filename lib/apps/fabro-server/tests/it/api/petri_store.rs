@@ -67,7 +67,7 @@ fn petri_key(run_id: RunId) -> RunKey {
 /// handle's release travels to the server on its own, and only the store
 /// that dropped it awaits that. Another worker starts after the first is
 /// gone, which is what this waits for.
-async fn wait_until_released(store: &fabro_petri::SqliteRunStore, key: &RunKey) {
+async fn wait_until_released(store: &fabro_petri::SqlRunStore, key: &RunKey) {
     for _ in 0..500 {
         if store.owner(key).await.expect("reads the lease").is_none() {
             return;
