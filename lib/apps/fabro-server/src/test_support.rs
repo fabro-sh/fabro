@@ -16,7 +16,6 @@ use axum::{Router, middleware};
 use chrono::Duration as ChronoDuration;
 use fabro_config::user::default_storage_dir;
 use fabro_config::{LlmLayer, RunLayer, ServerSettingsBuilder, Storage, envfile};
-use fabro_db::DbPool;
 use fabro_llm::lithos_catalog::Catalog;
 use fabro_static::EnvVars;
 use fabro_store::{ArtifactStore, Database, test_support as store_test_support};
