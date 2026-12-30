@@ -2,8 +2,8 @@
 //! selector column existed. Remove this compatibility migration after
 //! 2026-11-28, once supported upgrades no longer span that release.
 
-use fabro_db::DbPool;
-use tracing::info;
+use sqly::Database;
+use tracing::{info, warn};
 
 use crate::{AutomationReplace, AutomationStore, AutomationStoreError};
 
@@ -20,13 +20,13 @@ pub struct EnvironmentSelectorBackfillReport {
 /// environment. Zero or multiple candidates remain incomplete for an operator
 /// to resolve in the UI.
 pub async fn backfill_environment_selectors(
-    pool: &DbPool,
+    db: &Database,
 ) -> Result<EnvironmentSelectorBackfillReport, AutomationStoreError> {
-    let has_incomplete =
-        sqlx::query("SELECT 1 FROM automations WHERE environment_id IS NULL LIMIT 1")
-            .fetch_optional(pool)
-            .await?
-            .is_some();
+    let has_incomplete = db
+        .query("SELECT 1 AS found FROM automations WHERE environment_id IS NULL LIMIT 1")
+        .fetch_optional()
+        .await?
+        .is_some();
     if !has_incomplete {
         return Ok(EnvironmentSelectorBackfillReport {
             updated_rows:   0,
@@ -34,11 +34,13 @@ pub async fn backfill_environment_selectors(
         });
     }
 
-    let compatible_ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM environments WHERE provider <> 'local' ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await?;
+    let compatible_ids = db
+        .query("SELECT id FROM environments WHERE provider <> 'local' ORDER BY id")
+        .fetch_all()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("id"))
+        .collect::<Result<Vec<_>, _>>()?;
     let environment_id = compatible_ids
         .iter()
         .find(|id| id.as_str() == "default")
@@ -52,30 +54,39 @@ pub async fn backfill_environment_selectors(
         });
     };
 
-    let store = AutomationStore::new(pool.clone());
-    let incomplete = store
+    let store = AutomationStore::new(db.clone());
+    let mut updated_rows = 0;
+    for automation in store
         .list()
         .await?
         .into_iter()
         .filter(|automation| automation.environment_id.is_none())
-        .collect::<Vec<_>>();
-    for automation in &incomplete {
-        store
+    {
+        match store
             .replace(&automation.id, &automation.revision, AutomationReplace {
-                name:            automation.name.clone(),
-                description:     automation.description.clone(),
+                name:            automation.name,
+                description:     automation.description,
                 environment_id:  Some(environment_id.clone()),
-                target:          automation.target.clone(),
-                workflow:        automation.workflow.clone(),
-                workflow_source: automation.workflow_source.clone(),
-                triggers:        automation.triggers.clone(),
+                target:          automation.target,
+                workflow:        automation.workflow,
+                workflow_source: automation.workflow_source,
+                triggers:        automation.triggers,
             })
-            .await?;
+            .await
+        {
+            Ok(_) => updated_rows += 1,
+            Err(AutomationStoreError::Nul { source }) => warn!(
+                automation_id = %automation.id,
+                field = source.field,
+                "Skipped environment backfill for automation with a NUL character"
+            ),
+            Err(err) => return Err(err),
+        }
     }
 
-    if !incomplete.is_empty() {
+    if updated_rows > 0 {
         info!(
-            updated_rows = incomplete.len(),
+            updated_rows,
             environment_id,
             removal_deadline = REMOVAL_DEADLINE,
             "Backfilled automation environment selectors"
@@ -83,7 +94,7 @@ pub async fn backfill_environment_selectors(
     }
 
     Ok(EnvironmentSelectorBackfillReport {
-        updated_rows:   incomplete.len(),
+        updated_rows,
         environment_id: Some(environment_id),
     })
 }

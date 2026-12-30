@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use fabro_db::NulCharacter;
 use fabro_types::{McpServerId, McpServerRevision, McpServerValidationError};
 use toml::de::Error as TomlDeError;
 use toml::ser::Error as TomlSerError;
@@ -24,7 +25,12 @@ pub enum McpServerStoreError {
     #[error("mcp server database error")]
     Db {
         #[from]
-        source: sqlx::Error,
+        source: sqly::Error,
+    },
+    #[error(transparent)]
+    Nul {
+        #[from]
+        source: NulCharacter,
     },
     #[error("stored mcp server {id} has invalid revision")]
     StoredRevision {
@@ -115,7 +121,7 @@ impl McpServerStoreError {
             Self::NotFound { .. } => "not_found",
             Self::AlreadyExists { .. } => "already_exists",
             Self::StaleRevision { .. } => "stale_revision",
-            Self::Validation { .. } => "validation",
+            Self::Validation { .. } | Self::Nul { .. } => "validation",
             Self::Db { .. } => "database",
             Self::StoredRevision { .. }
             | Self::StoredTransport { .. }
