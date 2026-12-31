@@ -10,7 +10,7 @@ description = "HTTP server for Fabro pipelines"
 doctest = false
 
 [features]
-test-support = ["fabro-store/test-support", "fabro-llm/test-support", "fabro-auth/test-support"]
+test-support = ["fabro-store/test-support", "fabro-llm/test-support", "fabro-auth/test-support", "fabro-db/test-support"]
 
 [[test]]
 name = "it"
@@ -76,7 +76,6 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
-sqlx.workspace = true
 sqly.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
@@ -112,6 +111,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 fabro-auth = { path = "../../foundation/fabro-auth", features = ["test-support"] }
+fabro-db = { path = "../../foundation/fabro-db", features = ["test-support"] }
 fabro-petri = { path = "../../components/fabro-petri", features = ["test-support"] }
 fabro-llm = { path = "../../components/fabro-llm", features = ["test-support"] }
 git2.workspace = true

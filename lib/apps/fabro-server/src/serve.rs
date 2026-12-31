@@ -725,7 +725,7 @@ where
     let env_lookup: EnvLookup = Arc::new(process_env_var);
     resolve_canonical_origin(&resolved_server_settings, &env_lookup).map_err(anyhow::Error::msg)?;
     let shutdown = CancellationToken::new();
-    let state = build_app_state(AppStateConfig {
+    let state = Box::pin(build_app_state(AppStateConfig {
         resolved_settings: resolved_app_settings,
         execute_in_process: false,
         max_concurrent_runs,
@@ -746,7 +746,8 @@ where
         worker_runtime: None,
         #[cfg(any(test, feature = "test-support"))]
         automation_materializer_override: None,
-    })?;
+    }))
+    .await?;
     let reconciled = reconcile_incomplete_runs_on_startup(&state).await?;
     if reconciled > 0 {
         info!(

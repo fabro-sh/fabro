@@ -1,17 +1,15 @@
-use std::path::{Path, PathBuf};
-
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use fabro_automation::AutomationGitWorkflowSource;
-use fabro_config::Storage;
 use fabro_server::server::build_router;
 use fabro_server::test_support::{
-    TestAppStateBuilder, TestAutomationRunMaterializer, build_test_router, test_auth_mode,
+    TestAppStateBuilder, TestAutomationRunMaterializer, build_test_router, test_app_database,
+    test_auth_mode,
 };
 use fabro_static::EnvVars;
 use fabro_types::GitRunTarget;
 use serde_json::{Value, json};
-use sqlx::Row as _;
+use sqly::Database;
 use tower::ServiceExt;
 
 use crate::helpers::{api, checked_response, response_json, response_status, run_json};
@@ -65,19 +63,19 @@ fn replacement_body(name: &str) -> Value {
     })
 }
 
-fn automation_app() -> (axum::Router, tempfile::TempDir, PathBuf) {
+fn automation_app() -> (axum::Router, tempfile::TempDir, Database) {
     let temp_dir = tempfile::tempdir().expect("automation test tempdir should be created");
     let active_config_path = temp_dir.path().join("settings.toml");
     let vault_path = temp_dir.path().join("secrets.json");
-    let sqlite_path = Storage::new(temp_dir.path()).sqlite_path();
     let state = TestAppStateBuilder::new()
         .active_config_path(active_config_path)
         .vault_path(vault_path)
         .build();
-    (build_test_router(state), temp_dir, sqlite_path)
+    let db = test_app_database(&state);
+    (build_test_router(state), temp_dir, db)
 }
 
-fn automation_app_with_fake_materializer() -> (axum::Router, tempfile::TempDir, PathBuf) {
+fn automation_app_with_fake_materializer() -> (axum::Router, tempfile::TempDir, Database) {
     automation_app_with_materializer(TestAutomationRunMaterializer::succeed(GitRunTarget {
         repo:   "fabro-sh/fabro".to_string(),
         branch: "main".to_string(),
@@ -88,18 +86,18 @@ fn automation_app_with_fake_materializer() -> (axum::Router, tempfile::TempDir, 
 
 fn automation_app_with_materializer(
     materializer: TestAutomationRunMaterializer,
-) -> (axum::Router, tempfile::TempDir, PathBuf) {
+) -> (axum::Router, tempfile::TempDir, Database) {
     let temp_dir = tempfile::tempdir().expect("automation test tempdir should be created");
     let active_config_path = temp_dir.path().join("settings.toml");
     let vault_path = temp_dir.path().join("secrets.json");
-    let sqlite_path = Storage::new(temp_dir.path()).sqlite_path();
     let state = TestAppStateBuilder::new()
         .active_config_path(active_config_path)
         .vault_path(vault_path)
         .vault_entries([(EnvVars::OPENAI_API_KEY, "test-openai-api-key")])
         .automation_materializer(materializer)
         .build();
-    (build_test_router(state), temp_dir, sqlite_path)
+    let db = test_app_database(&state);
+    (build_test_router(state), temp_dir, db)
 }
 
 fn json_request(method: Method, path: &str, body: &Value) -> Request<Body> {
@@ -211,34 +209,32 @@ fn assert_schedule_trigger(body: &Value, expression: &str, enabled: bool) {
     );
 }
 
-async fn persisted_automation(sqlite_path: &Path, id: &str) -> Option<Value> {
-    let database = fabro_db::Database::connect(sqlite_path)
-        .await
-        .expect("automation test database should open");
-    let parent = sqlx::query("SELECT api_enabled FROM automations WHERE id = ?")
+async fn persisted_automation(db: &Database, id: &str) -> Option<Value> {
+    let api_enabled = db
+        .query("SELECT api_enabled FROM automations WHERE id = $1")
         .bind(id)
-        .fetch_optional(database.pool())
+        .try_map(|row| row.try_get::<bool>("api_enabled"))
+        .fetch_optional()
         .await
         .expect("persisted automation should query")?;
-    let triggers = sqlx::query(
-        "SELECT id, enabled, expression FROM automation_triggers \
-         WHERE automation_id = ? ORDER BY id",
-    )
-    .bind(id)
-    .fetch_all(database.pool())
-    .await
-    .expect("persisted automation triggers should query")
-    .into_iter()
-    .map(|row| {
-        json!({
-            "id": row.get::<String, _>("id"),
-            "enabled": row.get::<bool, _>("enabled"),
-            "expression": row.get::<String, _>("expression")
+    let triggers = db
+        .query(
+            "SELECT id, enabled, expression FROM automation_triggers \
+         WHERE automation_id = $1 ORDER BY id",
+        )
+        .bind(id)
+        .try_map(|row| {
+            Ok(json!({
+                "id": row.try_get::<String>("id")?,
+                "enabled": row.try_get::<bool>("enabled")?,
+                "expression": row.try_get::<String>("expression")?
+            }))
         })
-    })
-    .collect::<Vec<_>>();
+        .fetch_all()
+        .await
+        .expect("persisted automation triggers should query");
     Some(json!({
-        "api_enabled": parent.get::<bool, _>("api_enabled"),
+        "api_enabled": api_enabled,
         "triggers": triggers
     }))
 }
@@ -266,7 +262,7 @@ async fn empty_automation_list_returns_total_zero() {
 
 #[tokio::test]
 async fn create_automation_persists_sql_aggregate() {
-    let (app, _temp_dir, sqlite_path) = automation_app();
+    let (app, _temp_dir, db) = automation_app();
 
     let body = create_automation(&app, "nightly", "Nightly").await;
 
@@ -274,7 +270,7 @@ async fn create_automation_persists_sql_aggregate() {
     assert_eq!(body["name"], "Nightly");
     assert_eq!(body["environment_id"], "default");
     assert_eq!(
-        persisted_automation(&sqlite_path, "nightly").await,
+        persisted_automation(&db, "nightly").await,
         Some(json!({
             "api_enabled": true,
             "triggers": [{
@@ -288,7 +284,7 @@ async fn create_automation_persists_sql_aggregate() {
 
 #[tokio::test]
 async fn create_automation_requires_an_environment() {
-    let (app, _temp_dir, _sqlite_path) = automation_app();
+    let (app, _temp_dir, _db) = automation_app();
     let mut body = automation_body("nightly", "Nightly");
     body.as_object_mut()
         .expect("automation body should be an object")
@@ -313,7 +309,7 @@ async fn create_automation_requires_an_environment() {
 
 #[tokio::test]
 async fn create_automation_rejects_missing_and_local_environments() {
-    let (app, _temp_dir, _sqlite_path) = automation_app();
+    let (app, _temp_dir, _db) = automation_app();
 
     for (environment_id, expected_code) in [
         ("missing", "automation_environment_not_found"),
@@ -370,7 +366,7 @@ async fn automation_persists_across_app_rebuild() {
 
 #[tokio::test]
 async fn schedule_trigger_round_trips_through_create_list_get_and_sql() {
-    let (app, _temp_dir, sqlite_path) = automation_app();
+    let (app, _temp_dir, db) = automation_app();
 
     let created = create_automation(&app, "nightly", "Nightly").await;
     assert_schedule_trigger(&created, "0 3 * * *", true);
@@ -392,7 +388,7 @@ async fn schedule_trigger_round_trips_through_create_list_get_and_sql() {
     assert_schedule_trigger(&list["data"][0], "0 3 * * *", true);
 
     assert_eq!(
-        persisted_automation(&sqlite_path, "nightly")
+        persisted_automation(&db, "nightly")
             .await
             .expect("automation should be persisted")["triggers"][0],
         json!({
@@ -405,15 +401,12 @@ async fn schedule_trigger_round_trips_through_create_list_get_and_sql() {
 
 #[tokio::test]
 async fn invalid_stored_automation_returns_internal_server_error() {
-    let (app, _temp_dir, sqlite_path) = automation_app();
+    let (app, _temp_dir, db) = automation_app();
     create_automation(&app, "nightly", "Nightly").await;
-    let database = fabro_db::Database::connect(sqlite_path)
-        .await
-        .expect("automation test database should open");
-    sqlx::query(
+    db.query(
         "UPDATE automation_triggers SET expression = 'not cron' WHERE automation_id = 'nightly'",
     )
-    .execute(database.pool())
+    .execute()
     .await
     .expect("stored schedule should be corrupted for the test");
 
@@ -526,7 +519,7 @@ async fn replace_automation_accepts_unquoted_if_match_and_returns_new_etag() {
 
 #[tokio::test]
 async fn replace_automation_round_trips_schedule_trigger() {
-    let (app, _temp_dir, sqlite_path) = automation_app();
+    let (app, _temp_dir, db) = automation_app();
     let created = create_automation(&app, "nightly", "Nightly").await;
     let revision = revision_from(&created);
     let mut replacement = replacement_body("Rescheduled");
@@ -557,7 +550,7 @@ async fn replace_automation_round_trips_schedule_trigger() {
 
     assert_schedule_trigger(&body, "30 4 * * *", false);
     assert_eq!(
-        persisted_automation(&sqlite_path, "nightly")
+        persisted_automation(&db, "nightly")
             .await
             .expect("automation should be persisted")["triggers"][0],
         json!({
@@ -644,7 +637,7 @@ async fn replace_and_delete_automation_require_if_match() {
 
 #[tokio::test]
 async fn delete_automation_removes_sql_aggregate() {
-    let (app, _temp_dir, sqlite_path) = automation_app();
+    let (app, _temp_dir, db) = automation_app();
     let created = create_automation(&app, "nightly", "Nightly").await;
     let revision = revision_from(&created);
 
@@ -665,11 +658,7 @@ async fn delete_automation_removes_sql_aggregate() {
     )
     .await;
 
-    assert!(
-        persisted_automation(&sqlite_path, "nightly")
-            .await
-            .is_none()
-    );
+    assert!(persisted_automation(&db, "nightly").await.is_none());
     let response = app
         .oneshot(empty_request(Method::GET, "/automations/nightly"))
         .await
@@ -991,7 +980,7 @@ async fn successful_api_triggered_automation_run_persists_automation_metadata() 
 
 #[tokio::test]
 async fn api_triggered_automation_uses_its_selected_environment() {
-    let (app, _temp_dir, _sqlite_path) = automation_app_with_fake_materializer();
+    let (app, _temp_dir, _db) = automation_app_with_fake_materializer();
     let environment = json!({
         "id": "smoke",
         "provider": "docker",
@@ -1037,13 +1026,10 @@ async fn api_triggered_automation_uses_its_selected_environment() {
 #[tokio::test]
 async fn incomplete_legacy_automation_fails_before_materialization() {
     let materializer = TestAutomationRunMaterializer::fail_invalid_target();
-    let (app, _temp_dir, sqlite_path) = automation_app_with_materializer(materializer);
+    let (app, _temp_dir, db) = automation_app_with_materializer(materializer);
     create_automation(&app, "nightly", "Nightly").await;
-    let database = fabro_db::Database::connect(sqlite_path)
-        .await
-        .expect("automation test database should open");
-    sqlx::query("UPDATE automations SET environment_id = NULL WHERE id = 'nightly'")
-        .execute(database.pool())
+    db.query("UPDATE automations SET environment_id = NULL WHERE id = 'nightly'")
+        .execute()
         .await
         .expect("test automation environment should clear");
 

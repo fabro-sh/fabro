@@ -9,7 +9,6 @@
 //! migration drops it.
 
 use anyhow::{Context as _, bail};
-use sqlx::migrate::Migrator as SqlxMigrator;
 use sqly::Sql;
 use sqly::migrate::{LegacyLedger, Migration, Migrator};
 
@@ -25,10 +24,14 @@ const BASELINE_VERSION: i64 = 2026091803;
 
 /// The 21 sqlx migrations the baseline replaces, for the versions and
 /// checksums [`stamp_sqlx_database`] expects to find in `_sqlx_migrations`.
-static SQLX_MIGRATOR: SqlxMigrator = sqlx::migrate!("./sqlx-migrations");
+#[expect(
+    clippy::unreadable_literal,
+    reason = "migration versions read as dates"
+)]
+const SQLX_MIGRATIONS: &[(i64, &str)] = include!("sqlx_checksums.in");
 
 /// The oldest published Fabro release that applies all of
-/// [`SQLX_MIGRATOR`]'s migrations, and the last one that runs them, for the
+/// [`SQLX_MIGRATIONS`], and the last one that runs them, for the
 /// error that sends an older database through one of them first.
 /// v0.369.0-nightly.0 was tagged but never published.
 const FIRST_COMPLETE_SQLX_RELEASE: &str = "v0.370.0-nightly.0";
@@ -90,20 +93,20 @@ pub(crate) async fn stamp_sqlx_database(
     }
 
     let recorded = db
-        .query("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
+        .query("SELECT version, success, hex(checksum) AS checksum FROM _sqlx_migrations ORDER BY version")
         .try_map(|row| {
             Ok((
                 row.try_get::<i64>("version")?,
                 row.try_get::<bool>("success")?,
-                row.try_get::<Vec<u8>>("checksum")?,
+                row.try_get::<String>("checksum")?,
             ))
         })
         .fetch_all()
         .await
         .context("reading the sqlx migration ledger")?;
-    let expected = SQLX_MIGRATOR
+    let expected = SQLX_MIGRATIONS
         .iter()
-        .map(|migration| migration.version)
+        .map(|&(version, _)| version)
         .collect::<Vec<_>>();
     let unknown = recorded
         .iter()
@@ -142,8 +145,8 @@ pub(crate) async fn stamp_sqlx_database(
     // the schema such a migration built need not be the baseline's.
     let modified = recorded
         .iter()
-        .zip(SQLX_MIGRATOR.iter())
-        .filter(|((_, _, checksum), migration)| checksum[..] != *migration.checksum)
+        .zip(SQLX_MIGRATIONS)
+        .filter(|((_, _, checksum), (_, expected))| checksum != expected)
         .map(|((version, ..), _)| *version)
         .collect::<Vec<_>>();
     if !modified.is_empty() {

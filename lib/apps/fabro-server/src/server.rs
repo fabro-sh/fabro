@@ -114,7 +114,6 @@ use tempfile::NamedTempFile;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::runtime::Builder as TokioRuntimeBuilder;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::spawn_blocking;
@@ -1120,6 +1119,8 @@ pub struct AppState {
     runs: Mutex<HashMap<RunId, ManagedRun>>,
     aggregate_usage: Mutex<UsageAccumulator>,
     pub(crate) stores: AppStores,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) test_config_database: sqly::Database,
     session_runtimes: SessionRuntimeManager,
     artifact_store: ArtifactStore,
     automation_repo_cache: Arc<GitRepoCache>,
@@ -1346,8 +1347,7 @@ pub(crate) struct AppStateConfig {
     pub(crate) max_concurrent_runs: usize,
     pub(crate) store: Arc<Database>,
     pub(crate) artifact_store: ArtifactStore,
-    /// The database the stores share: ported stores query it through sqly,
-    /// the rest through its sqlx pool.
+    /// The database all stores share.
     pub(crate) database: fabro_db::Database,
     pub(crate) preloaded_vault: Vault,
     pub(crate) server_secrets: ServerSecrets,
@@ -2505,29 +2505,7 @@ fn mcp_server_dir_for_active_config(active_config_path: &std::path::Path) -> Pat
         .join("mcps")
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "synchronous app-state assembly may run inside an async runtime; a short-lived OS \
-              thread avoids nested Tokio runtimes"
-)]
-fn load_store_blocking<T, F, Fut>(description: &'static str, load: F) -> anyhow::Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = anyhow::Result<T>>,
-{
-    std::thread::spawn(move || {
-        let runtime = TokioRuntimeBuilder::new_current_thread()
-            .enable_all()
-            .build()
-            .with_context(|| format!("build {description} runtime"))?;
-        runtime.block_on(load())
-    })
-    .join()
-    .expect("store load thread should not panic")
-}
-
-pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppState>> {
+pub(crate) async fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppState>> {
     let AppStateConfig {
         resolved_settings,
         execute_in_process,
@@ -2551,13 +2529,9 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         automation_materializer_override,
     } = config;
 
-    let automation_migration_db = database.sqly().clone();
-    load_store_blocking("automation environment migration", move || async move {
-        fabro_automation::backfill_environment_selectors(&automation_migration_db)
-            .await
-            .map_err(anyhow::Error::new)
-    })
-    .context("backfill automation environment selectors")?;
+    fabro_automation::backfill_environment_selectors(database.sqly())
+        .await
+        .context("backfill automation environment selectors")?;
     let automation_store = Arc::new(AutomationStore::new(database.sqly().clone()));
     let local_provider_enabled = resolved_settings
         .server_settings
@@ -2565,27 +2539,19 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
         .sandbox
         .providers
         .is_enabled(&SandboxProviderKind::LOCAL);
-    let environment_db = database.sqly().clone();
     let environment_store = Arc::new(
-        load_store_blocking("environment store", move || async move {
-            EnvironmentStore::load(environment_db, local_provider_enabled)
-                .await
-                .map_err(anyhow::Error::new)
-        })
-        .context("load environments")?,
+        EnvironmentStore::load(database.sqly().clone(), local_provider_enabled)
+            .await
+            .context("load environments")?,
     );
     let run_summaries = store.run_summary_store();
     let auth_codes = Arc::new(AuthCodeStore::new(database.sqly().clone()));
     let auth_sessions = Arc::new(AuthSessionStore::new(database.sqly().clone()));
     let mcp_server_dir = mcp_server_dir_for_active_config(&active_config_path);
-    let mcp_server_db = database.sqly().clone();
     let mcp_server_store = Arc::new(
-        load_store_blocking("MCP server store", move || async move {
-            McpServerStore::open(mcp_server_db, mcp_server_dir)
-                .await
-                .map_err(anyhow::Error::new)
-        })
-        .context("load mcp servers")?,
+        McpServerStore::open(database.sqly().clone(), mcp_server_dir)
+            .await
+            .context("load mcp servers")?,
     );
     let variables = Arc::new(VariableStore::new(database.sqly().clone()));
     // The run store's own database: the server's one database, or a fixture
@@ -2690,6 +2656,8 @@ pub(crate) fn build_app_state(config: AppStateConfig) -> anyhow::Result<Arc<AppS
     Ok(Arc::new(AppState {
         runs: Mutex::new(HashMap::new()),
         aggregate_usage: Mutex::new(UsageAccumulator::default()),
+        #[cfg(any(test, feature = "test-support"))]
+        test_config_database: database.sqly().clone(),
         stores: AppStores {
             runs: store,
             run_summaries,

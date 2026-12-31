@@ -79,6 +79,10 @@ jobs:
       - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2
         with:
           cache-on-failure: true
+      - name: Forbid direct SQLx dependencies, including aliases and dev-dependencies
+        run: |
+          cargo metadata --no-deps --format-version 1 | jq -e '
+            all(.packages[].dependencies[]; .name != "sqlx" and (.name | startswith("sqlx-") | not))'
       - name: Verify legacy auth identity removal
         run: |
           if git grep -nE 'AuthMode::Disabled|RunAuthMethod|RunSubjectProvenance|\bActorRef\b|\bActorKind\b|AuthenticatedSubject|AuthenticatedService|AuthorizeRunScoped|AuthorizeRunBlob|AuthorizeStageArtifact|AuthorizeCommandLog|auth_method\s*==\s*"disabled"' \

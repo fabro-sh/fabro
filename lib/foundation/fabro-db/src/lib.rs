@@ -5,8 +5,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use fabro_config::Storage;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqly::migrate::Migration;
+use sqly::{ConnectOptions, SqliteOptions, SqliteSynchronous};
 use tokio::fs;
 #[cfg(unix)]
 use tokio::task::spawn_blocking;
@@ -30,15 +30,11 @@ const SLOW_STATEMENT_THRESHOLD: Duration = Duration::from_secs(1);
 /// sqly's is 5.
 const SQLY_MAX_CONNECTIONS: u32 = 10;
 
-pub type DbPool = sqlx::SqlitePool;
-
-/// Fabro's SQLite database, open through both sqlx, which the stores still
-/// query, and sqly, which runs the schema migrations and takes over the
-/// stores as they are ported. Both pools open the same file.
+/// One shared pool. Only SQLite has a local file to stamp and snapshot.
 #[derive(Clone)]
 pub struct Database {
-    pool: DbPool,
-    sqly: sqly::Database,
+    sqlite_path: Option<PathBuf>,
+    sqly:        sqly::Database,
 }
 
 impl Database {
@@ -46,7 +42,28 @@ impl Database {
     /// schema up to date. The server, the CLI and every worker open the
     /// database through here, so they all reach the same one.
     pub async fn open(storage: &Storage) -> anyhow::Result<Self> {
-        let database = Self::connect(storage.sqlite_path()).await?;
+        Self::open_with_url(storage, None).await
+    }
+
+    /// An explicit URL selects PostgreSQL. Never fall back to a local file
+    /// when the configured database is invalid or unavailable.
+    pub async fn open_with_url(storage: &Storage, url: Option<&str>) -> anyhow::Result<Self> {
+        let database = if let Some(url) = url {
+            let options = url
+                .parse::<ConnectOptions>()
+                .context("invalid PostgreSQL database URL")?;
+            anyhow::ensure!(
+                options.as_postgres().is_some(),
+                "expected a PostgreSQL database URL"
+            );
+            // PostgreSQL can echo the login name in the driver's source
+            // chain. Only sqly's own diagnostic is safe to render here.
+            Self::connect_with(options)
+                .await
+                .map_err(|error| anyhow::anyhow!("opening PostgreSQL database: {error}"))?
+        } else {
+            Self::connect(storage.sqlite_path()).await?
+        };
         database.migrate().await?;
         Ok(database)
     }
@@ -61,34 +78,30 @@ impl Database {
 
         prepare_private_database_file(path).await?;
 
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(Duration::from_secs(5));
-
-        let pool = SqlitePoolOptions::new()
-            .connect_with(options)
+        let options = SqliteOptions::new(path)
+            .wal(true)
+            .synchronous(SqliteSynchronous::Normal);
+        Self::connect_with(options.into())
             .await
-            .with_context(|| format!("opening SQLite database {}", path.display()))?;
+            .with_context(|| format!("opening SQLite database {}", path.display()))
+    }
+
+    async fn connect_with(options: ConnectOptions) -> sqly::Result<Self> {
+        let sqlite_path = options
+            .as_sqlite()
+            .and_then(SqliteOptions::filename)
+            .map(Path::to_owned);
         // Boxed: sqly's connect future holds the options of both its drivers,
         // which would otherwise grow every future that opens the database.
         let sqly = Box::pin(
             sqly::Database::builder()
                 .max_connections(SQLY_MAX_CONNECTIONS)
                 .log_slow_statements(SLOW_STATEMENT_THRESHOLD)
-                .connect(
-                    sqly::SqliteOptions::new(path)
-                        .wal(true)
-                        .synchronous(sqly::SqliteSynchronous::Normal),
-                ),
+                .connect(options),
         )
-        .await
-        .with_context(|| format!("opening SQLite database {} with sqly", path.display()))?;
+        .await?;
 
-        Ok(Self { pool, sqly })
+        Ok(Self { sqlite_path, sqly })
     }
 
     /// Brings the schema up to date. A database the sqlx migrations built is
@@ -100,14 +113,15 @@ impl Database {
     }
 
     async fn migrate_to(&self, migrations: &[Migration]) -> anyhow::Result<()> {
-        let path = self.pool.connect_options().get_filename().to_path_buf();
-        schema::stamp_sqlx_database(&self.sqly, migrations)
-            .await
-            .with_context(|| format!("upgrading SQLite database {}", path.display()))?;
-        let applied = schema::applied_versions(&self.sqly).await?;
-        self.snapshot_before_new_migrations(&applied, migrations)
-            .await
-            .context("snapshotting SQLite database before migrations")?;
+        if let Some(path) = &self.sqlite_path {
+            schema::stamp_sqlx_database(&self.sqly, migrations)
+                .await
+                .with_context(|| format!("upgrading SQLite database {}", path.display()))?;
+            let applied = schema::applied_versions(&self.sqly).await?;
+            self.snapshot_before_new_migrations(path, &applied, migrations)
+                .await
+                .context("snapshotting SQLite database before migrations")?;
+        }
         schema::migrate(&self.sqly, migrations).await
     }
 
@@ -130,6 +144,7 @@ impl Database {
     /// schema change.
     async fn snapshot_before_new_migrations(
         &self,
+        database_path: &Path,
         applied: &[i64],
         migrations: &[Migration],
     ) -> anyhow::Result<()> {
@@ -140,14 +155,12 @@ impl Database {
             return Ok(());
         }
 
-        let connect_options = self.pool.connect_options();
-        let database_path = connect_options.get_filename();
         let snapshot_path = pre_migration_snapshot_path(database_path);
 
         // The snapshot is staged and then renamed into place, so a failure
         // mid-copy never leaves a partial file at the snapshot path.
         let staging_path = append_to_path(&snapshot_path, ".tmp");
-        write_snapshot_to_staging(&self.pool, &staging_path)
+        write_snapshot_to_staging(&self.sqly, &staging_path)
             .await
             .context("staging the pre-migration snapshot")?;
         remove_file_if_exists(&snapshot_path)
@@ -189,22 +202,14 @@ impl Database {
     }
 
     pub async fn health_check(&self) -> anyhow::Result<()> {
-        sqlx::query("SELECT 1")
-            .execute(&self.pool)
+        self.sqly
+            .query("SELECT 1")
+            .fetch_one()
             .await
-            .context("checking SQLite database health")?;
+            .context("checking database health")?;
         Ok(())
     }
 
-    pub fn pool(&self) -> &DbPool {
-        &self.pool
-    }
-
-    pub fn clone_pool(&self) -> DbPool {
-        self.pool.clone()
-    }
-
-    /// The same database through sqly.
     pub fn sqly(&self) -> &sqly::Database {
         &self.sqly
     }
@@ -275,7 +280,7 @@ pub enum SnapshotStagingError {
     Write {
         path:   PathBuf,
         #[source]
-        source: sqlx::Error,
+        source: sqly::Error,
     },
     #[error("setting private permissions on snapshot staging file {path}")]
     SetPermissions {
@@ -305,14 +310,14 @@ pub enum SnapshotStagingError {
 /// exposed at `staging_path`. The caller publishes the staging file into its
 /// final path and owns the durability of that rename.
 pub async fn write_snapshot_to_staging(
-    pool: &DbPool,
+    db: &sqly::Database,
     staging_path: &Path,
 ) -> Result<(), SnapshotStagingError> {
-    write_snapshot_to_staging_inner(pool, staging_path, |_| {}).await
+    write_snapshot_to_staging_inner(db, staging_path, |_| {}).await
 }
 
 async fn write_snapshot_to_staging_inner<F>(
-    pool: &DbPool,
+    db: &sqly::Database,
     staging_path: &Path,
     after_write: F,
 ) -> Result<(), SnapshotStagingError>
@@ -344,9 +349,9 @@ where
             .ok_or_else(|| SnapshotStagingError::NonUtf8Path {
                 path: staging_path.to_path_buf(),
             })?;
-    sqlx::query("VACUUM INTO ?")
+    db.query("VACUUM INTO $1")
         .bind(staging_target)
-        .execute(pool)
+        .execute()
         .await
         .map_err(|source| SnapshotStagingError::Write {
             path: staging_path.to_path_buf(),
@@ -492,12 +497,14 @@ mod tests {
 
         let database = Database::connect(&db_path).await?;
         database.migrate_to(&migrations).await?;
-        sqlx::query(
-            "INSERT INTO variables (name, value, created_at, updated_at) \
+        database
+            .sqly()
+            .query(
+                "INSERT INTO variables (name, value, created_at, updated_at) \
              VALUES ('SNAPSHOT_MARKER', 'kept', '2026-07-22T00:00:00Z', '2026-07-22T00:00:00Z')",
-        )
-        .execute(database.pool())
-        .await?;
+            )
+            .execute()
+            .await?;
         migrations.push(Migration::new(
             2_099_010_101,
             "add a table",
@@ -517,14 +524,15 @@ mod tests {
             !table_exists(&snapshot, "added_later").await?,
             "snapshot must hold the pre-migration schema"
         );
-        let marker: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM variables WHERE name = 'SNAPSHOT_MARKER'")
-                .fetch_one(&snapshot)
-                .await?;
-        assert_eq!(marker, 1, "snapshot must preserve row data");
+        let marker: String = snapshot
+            .query("SELECT value FROM variables WHERE name = 'SNAPSHOT_MARKER'")
+            .fetch_one()
+            .await?
+            .try_get("value")?;
+        assert_eq!(marker, "kept", "snapshot must preserve row data");
         snapshot.close().await;
         assert!(
-            table_exists(database.pool(), "added_later").await?,
+            table_exists(database.sqly(), "added_later").await?,
             "migration must still apply"
         );
 
@@ -540,21 +548,17 @@ mod tests {
         Ok(())
     }
 
-    async fn connect_read_only(path: &Path) -> anyhow::Result<DbPool> {
-        Ok(SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(path).read_only(true))
-            .await?)
+    async fn connect_read_only(path: &Path) -> anyhow::Result<sqly::Database> {
+        Ok(sqly::Database::connect(SqliteOptions::new(path).read_only(true)).await?)
     }
 
-    async fn table_exists(pool: &DbPool, table: &str) -> anyhow::Result<bool> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
-        )
-        .bind(table)
-        .fetch_one(pool)
-        .await?;
-        Ok(count == 1)
+    async fn table_exists(db: &sqly::Database, table: &str) -> anyhow::Result<bool> {
+        Ok(db
+            .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = $1")
+            .bind(table)
+            .fetch_optional()
+            .await?
+            .is_some())
     }
 
     #[tokio::test]
@@ -565,16 +569,20 @@ mod tests {
         fs::set_permissions(&database_directory, std::fs::Permissions::from_mode(0o755)).await?;
 
         let database = Database::connect(database_directory.join("fabro.sqlite3")).await?;
-        sqlx::query("CREATE TABLE snapshot_secret (value TEXT NOT NULL)")
-            .execute(database.pool())
+        database
+            .sqly()
+            .query("CREATE TABLE snapshot_secret (value TEXT NOT NULL)")
+            .execute()
             .await?;
-        sqlx::query("INSERT INTO snapshot_secret (value) VALUES ('kept')")
-            .execute(database.pool())
+        database
+            .sqly()
+            .query("INSERT INTO snapshot_secret (value) VALUES ('kept')")
+            .execute()
             .await?;
 
         let staging_path = database_directory.join("snapshot.tmp");
         let observed_private_stage = AtomicBool::new(false);
-        write_snapshot_to_staging_inner(database.pool(), &staging_path, |private_path| {
+        write_snapshot_to_staging_inner(database.sqly(), &staging_path, |private_path| {
             assert!(
                 !staging_path.exists(),
                 "the traversable parent must not expose the snapshot before chmod"
@@ -595,17 +603,12 @@ mod tests {
 
         let mode = fs::metadata(&staging_path).await?.permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "published staging file must be private");
-        let snapshot = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(&staging_path)
-                    .read_only(true),
-            )
-            .await?;
-        let value: String = sqlx::query_scalar("SELECT value FROM snapshot_secret")
-            .fetch_one(&snapshot)
-            .await?;
+        let snapshot = connect_read_only(&staging_path).await?;
+        let value: String = snapshot
+            .query("SELECT value FROM snapshot_secret")
+            .fetch_one()
+            .await?
+            .try_get("value")?;
         assert_eq!(value, "kept");
         snapshot.close().await;
         Ok(())
