@@ -38,6 +38,9 @@ use crate::{AuthEntry, OAuthEntry, StoredSubject, sse};
 const DEFAULT_CONTROL_PLANE_REQUEST_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(30);
 const DEFAULT_HEALTH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// Added to a model probe's own budget, so the server can report a probe that
+/// ran out of time before the client gives up on the request.
+const MODEL_TEST_REQUEST_MARGIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// Matches the `Retry-After` the server sends on the 202
 /// (`PULL_REQUEST_CREATION_RETRY_AFTER` in `fabro-server`).
 const PULL_REQUEST_CREATION_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -319,6 +322,11 @@ impl ClientBuilder {
     }
 }
 
+fn model_test_request_timeout(mode: Option<ModelTestMode>) -> std::time::Duration {
+    std::time::Duration::from_secs(mode.unwrap_or_default().timeout_secs())
+        + MODEL_TEST_REQUEST_MARGIN
+}
+
 impl Client {
     #[must_use]
     pub fn builder() -> ClientBuilder {
@@ -382,8 +390,11 @@ impl Client {
             .expect("client state lock should not be poisoned") = state;
     }
 
-    async fn with_request_timeout<T>(&self, future: impl Future<Output = T>) -> Result<T> {
-        let Some(timeout) = self.request_timeout else {
+    async fn with_request_timeout<T>(
+        timeout: Option<std::time::Duration>,
+        future: impl Future<Output = T>,
+    ) -> Result<T> {
+        let Some(timeout) = timeout else {
             return Ok(future.await);
         };
 
@@ -407,9 +418,27 @@ impl Client {
         >,
         E: serde::Serialize + std::fmt::Debug + Send + Sync + 'static,
     {
+        self.send_api_with_timeout(self.request_timeout, request)
+            .await
+    }
+
+    async fn send_api_with_timeout<T, E, F, Fut>(
+        &self,
+        timeout: Option<std::time::Duration>,
+        request: F,
+    ) -> Result<progenitor_client::ResponseValue<T>>
+    where
+        F: FnOnce(fabro_api::ApiClient) -> Fut + Clone,
+        Fut: Future<
+            Output = std::result::Result<
+                progenitor_client::ResponseValue<T>,
+                progenitor_client::Error<E>,
+            >,
+        >,
+        E: serde::Serialize + std::fmt::Debug + Send + Sync + 'static,
+    {
         let state = self.current_state();
-        match self
-            .with_request_timeout(Box::pin(request.clone()(state.client.clone())))
+        match Self::with_request_timeout(timeout, Box::pin(request.clone()(state.client.clone())))
             .await?
         {
             Ok(response) => Ok(response),
@@ -420,9 +449,11 @@ impl Client {
                 {
                     self.refresh_access_token(failed_token).await?;
                     let state = self.current_state();
-                    let retry_response = self
-                        .with_request_timeout(Box::pin(request(state.client.clone())))
-                        .await?;
+                    let retry_response = Self::with_request_timeout(
+                        timeout,
+                        Box::pin(request(state.client.clone())),
+                    )
+                    .await?;
                     return match retry_response {
                         Ok(response) => Ok(response),
                         Err(err) => Err(classify_api_error(err).await.error),
@@ -588,10 +619,12 @@ impl Client {
         T: Into<anyhow::Error>,
     {
         let state = self.current_state();
-        let response = self
-            .with_request_timeout(Box::pin(request.clone()(state.http_client.clone())))
-            .await?
-            .map_err(Into::into)?;
+        let response = Self::with_request_timeout(
+            self.request_timeout,
+            Box::pin(request.clone()(state.http_client.clone())),
+        )
+        .await?
+        .map_err(Into::into)?;
         match classify_http_response(response).await? {
             Ok(response) => Ok(Ok(response)),
             Err(failure) => {
@@ -600,10 +633,12 @@ impl Client {
                 {
                     self.refresh_access_token(failed_token).await?;
                     let state = self.current_state();
-                    let response = self
-                        .with_request_timeout(Box::pin(request(state.http_client.clone())))
-                        .await?
-                        .map_err(Into::into)?;
+                    let response = Self::with_request_timeout(
+                        self.request_timeout,
+                        Box::pin(request(state.http_client.clone())),
+                    )
+                    .await?
+                    .map_err(Into::into)?;
                     return classify_http_response(response).await;
                 }
                 Ok(Err(failure))
@@ -907,6 +942,8 @@ impl Client {
         Ok(())
     }
 
+    /// Probes a model through the server. The probe may run for longer than an
+    /// ordinary control-plane request, so its deadline follows the mode.
     pub async fn test_model(
         &self,
         id: &str,
@@ -914,8 +951,11 @@ impl Client {
         mode: Option<ModelTestMode>,
         reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<ProbeReport> {
+        let timeout = self
+            .request_timeout
+            .map(|timeout| timeout.max(model_test_request_timeout(mode)));
         let response = self
-            .send_api(|client| async move {
+            .send_api_with_timeout(timeout, |client| async move {
                 let mut request = client.test_model().id(id.to_string());
                 if let Some(provider) = provider {
                     request = request.provider(provider.clone());
@@ -2352,6 +2392,7 @@ mod tests {
     use fabro_util::exit;
     use httpmock::Method::{GET, POST};
     use httpmock::{HttpMockResponse, MockServer};
+    use lithos_llm::types::TokenCounts;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -2785,6 +2826,69 @@ mod tests {
 
         assert_eq!(chunk, Bytes::from_static(b"data: hello\n\n"));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn model_test_requests_outlast_the_probe_budget() {
+        assert_eq!(model_test_request_timeout(None), Duration::from_mins(1));
+        assert_eq!(
+            model_test_request_timeout(Some(ModelTestMode::Basic)),
+            Duration::from_mins(1)
+        );
+        assert_eq!(
+            model_test_request_timeout(Some(ModelTestMode::Deep)),
+            Duration::from_mins(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_model_test_outlives_the_request_timeout_other_calls_keep() {
+        let server = MockServer::start_async().await;
+        let delay = Duration::from_millis(250);
+        let model_test = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/models/slow-model/test")
+                    .query_param("mode", "deep");
+                then.status(200).delay(delay).json_body(json!({
+                    "version": 1,
+                    "route": "anthropic/slow-model",
+                    "outcome": { "status": "passed" },
+                    "latency_ms": 250,
+                    "usage": TokenCounts::default()
+                }));
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/api/v1/models");
+                then.status(200)
+                    .delay(delay)
+                    .json_body(json!({ "data": [], "meta": { "has_more": false } }));
+            })
+            .await;
+        let client = Client::builder()
+            .transport(
+                server.url(""),
+                fabro_http::HttpClientBuilder::new()
+                    .no_proxy()
+                    .build()
+                    .unwrap(),
+            )
+            .request_timeout(Duration::from_millis(50))
+            .connect()
+            .await
+            .unwrap();
+
+        let report = client
+            .test_model("slow-model", None, Some(ModelTestMode::Deep), None)
+            .await
+            .unwrap();
+        model_test.assert_async().await;
+        assert!(report.passed());
+
+        let error = client.list_models(None, None).await.unwrap_err();
+        assert_eq!(error.to_string(), "server request timed out after 50ms");
     }
 
     #[tokio::test]
