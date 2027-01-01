@@ -163,11 +163,11 @@ impl<'a> PetriItem<'a> {
         self.value().pointer(pointer)?.as_str()
     }
 
-    /// The condition the applied route matched, as written: the edge a
+    /// The condition declared on the applied edge: the edge a
     /// `route.applied` record names is a key into the subject node's
     /// `meta.edges`, whose entry carries the edge's `condition` when it
     /// has one.
-    pub(crate) fn matched_condition(self) -> Option<&'a str> {
+    fn edge_condition(self) -> Option<&'a str> {
         let edge = self.body()?.get("edge")?.as_u64()?;
         self.node()?
             .pointer(&format!("/meta/edges/{edge}/condition"))?
@@ -253,11 +253,45 @@ pub(crate) fn raw_line(item: &RunStreamItem) -> Result<String> {
     Ok(redact_jsonl_line(&line))
 }
 
-/// What the pretty printer remembers between items: when each firing
-/// started, and when the run did.
+/// Timing and routing context for pretty output.
 #[derive(Default)]
 pub(crate) struct PrettyState {
-    clock: StageClock,
+    clock:           StageClock,
+    route_overrides: RouteOverrides,
+}
+
+#[derive(Default)]
+struct RouteOverrides {
+    edges: HashMap<(u64, u64, u64), u64>,
+}
+
+impl RouteOverrides {
+    /// Petri records the hook's decision before the applied route.
+    fn observe(&mut self, view: PetriItem<'_>) -> Option<bool> {
+        match view.name()? {
+            "step.progress.recorded" => {
+                let note = view.parsed()?.get("note")?;
+                let payload = note.get("payload")?;
+                let decision = payload.get("decision")?;
+                if note.get("kind")?.as_str()? == "hook"
+                    && payload.get("point")?.as_str()? == "route_selected"
+                    && decision.get("decision")?.as_str()? == "override"
+                {
+                    let group = decision.get("group")?.as_u64()?;
+                    let edge = decision.get("edge")?.as_u64()?;
+                    self.edges.insert((view.execution()?, view.firing()?, group), edge);
+                }
+                None
+            }
+            "route.applied" => {
+                let body = view.body()?;
+                let group = body.get("group")?.as_u64()?;
+                let edge = self.edges.remove(&(view.execution()?, view.firing()?, group))?;
+                Some(body.get("edge").and_then(Value::as_u64) == Some(edge))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// When each firing's visit started, by stage key, so its completion can
@@ -307,6 +341,7 @@ pub(crate) fn format_pretty(
 ) -> Option<String> {
     let elapsed = state.clock.observe(item);
     let view = PetriItem::new(item);
+    let hook_override = state.route_overrides.observe(view).unwrap_or(false);
     let ts = view.recorded_at().format("%H:%M:%S").to_string();
     let ts = styles.dim.apply_to(&ts).to_string();
     if let Some(record) = view.platform_record() {
@@ -418,10 +453,12 @@ pub(crate) fn format_pretty(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let detail = if back { " (loop)" } else { "" };
-            // The condition the edge matched, when it has one.
-            let condition = view
-                .matched_condition()
-                .map_or_else(String::new, |condition| format!(" when {condition}"));
+            let reason = if hook_override {
+                " (hook override)".to_string()
+            } else {
+                view.edge_condition()
+                    .map_or_else(String::new, |condition| format!(" when {condition}"))
+            };
             // Petri records the route after the next visit started, so the
             // line names both ends of the edge.
             Some(format!(
@@ -431,7 +468,7 @@ pub(crate) fn format_pretty(
                 target,
                 styles.dim.apply_to(&transition),
                 styles.dim.apply_to(detail),
-                styles.dim.apply_to(&condition),
+                styles.dim.apply_to(&reason),
             ))
         }
         "fork.started" => {
@@ -944,8 +981,15 @@ pub(crate) async fn print_events(
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut state = PrettyState::default();
-    for item in selected {
-        write_item(&mut out, item, pretty, styles, &mut state)?;
+    let mut selected = selected.into_iter().peekable();
+    for item in &items {
+        if selected.peek().is_some_and(|next| next.stream_seq == item.stream_seq) {
+            let _ = selected.next();
+            write_item(&mut out, item, pretty, styles, &mut state)?;
+        } else if pretty {
+            // A tail or time filter can hide the note but keep its route.
+            let _ = state.route_overrides.observe(PetriItem::new(item));
+        }
     }
     out.flush()?;
 
