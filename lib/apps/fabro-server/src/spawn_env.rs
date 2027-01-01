@@ -11,6 +11,7 @@ const WORKER_ENV_ALLOWLIST: &[&str] = &[
     EnvVars::RUST_LOG,
     EnvVars::RUST_BACKTRACE,
     EnvVars::FABRO_LOG,
+    EnvVars::FABRO_TELEMETRY,
     EnvVars::FABRO_HOME,
     EnvVars::FABRO_STORAGE_ROOT,
     // Push-credential refresh-ahead tunables (FABRO_PUSH_CRED_REFRESH_*).
@@ -316,6 +317,22 @@ mod tests {
         assert!(!actual.contains_key("GITHUB_APP_WEBHOOK_SECRET"));
         assert!(!actual.contains_key("FABRO_WORKER_TOKEN"));
         assert!(!actual.contains_key("MY_API_KEY"));
+    }
+
+    #[tokio::test]
+    async fn worker_allowlist_preserves_telemetry_setting() {
+        for telemetry in [Some("off"), Some("errors"), Some("all"), None] {
+            let mut cmd = env_command();
+            apply_allowlist(&mut cmd, WORKER_ENV_ALLOWLIST, &|name| match name {
+                "FABRO_TELEMETRY" => telemetry.map(OsString::from),
+                "UNRELATED_ENV_VAR" => Some(OsString::from("blocked")),
+                _ => None,
+            });
+
+            let actual = env_output(cmd).await;
+            assert_eq!(actual.get("FABRO_TELEMETRY").map(String::as_str), telemetry);
+            assert!(!actual.contains_key("UNRELATED_ENV_VAR"));
+        }
     }
 
     #[tokio::test]
